@@ -1,0 +1,17 @@
+flask
+requests
+numpy
+rasterio
+h5py
+pystac-client
+boto3
+pyyaml
+scikit-image
+satpy
+pyresample
+netCDF4
+mgrs
+pyinstaller
+tqdm
+dotenv
+matplotlib

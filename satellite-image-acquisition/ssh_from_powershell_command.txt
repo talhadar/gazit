@@ -1,0 +1,1 @@
+ ssh -i C:\Users\SHIMONFR\Downloads\orbit-stone-vm-dev-1.pem talh@10.30.214.70
