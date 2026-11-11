@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Run from the project root:  v2/run.sh sample|train|predict ...
+cd "$(dirname "$0")/.." && PYTHONPATH=v2/src exec uv run python -m landcover_v2 "$@"

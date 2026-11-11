@@ -1,0 +1,153 @@
+# Running the pipeline
+
+All commands run from the project root with `uv run landcover <stage> ...`.
+Every stage is idempotent: re-running skips outputs that already exist.
+
+## 0. Setup (once)
+
+```bash
+uv sync
+uv run pytest -q                 # sanity check, ~30 s
+```
+
+**CDSE S3 credentials** (only the `composite` stage needs them). Create S3 keys in your
+Copernicus Data Space account, then either:
+
+```bash
+export CDSE_S3_ACCESS_KEY=...
+export CDSE_S3_SECRET_KEY=...
+```
+
+or put a section in `~/.aws/credentials` and pass `--profile cdse` (or `CDSE_PROFILE=cdse`):
+
+```ini
+[cdse]
+aws_access_key_id = ...
+aws_secret_access_key = ...
+```
+
+**Locations:** data goes to `./data` (override: `LANDCOVER_DATA`), runs to `./runs`
+(override: `LANDCOVER_RUNS`). Both are git-ignored.
+
+**Config:** `configs/v1.yaml` defines everything (tiles, year, classes, features, sampling,
+model). Pass it with `-c`. `--tiles` defaults to the 13 training tiles (the 3 held-out tiles
+for `evaluate`). `--year` defaults to the config year. Add `-v` for debug logging.
+
+## 1. Try one tile first
+
+Strongly recommended before the full run:
+
+```bash
+C=configs/v1.yaml
+uv run landcover search    -c $C -t 36RUV
+uv run landcover composite -c $C -t 36RUV -m 3        # March only
+uv run landcover composite -c $C -t 36RUV -m 3 --window 4000 4000 1024 1024   # downloads the whole scenes, saves only that 10 m pixel window (…_win….tif)
+```
+
+Check `data/composites/36RUV/36RUV_202103.tif` (7 bands) and its `.stats.json` in QGIS.
+
+## 2. Imagery
+
+```bash
+uv run landcover search    -c $C --tiles 36RUV 36SXA ...   # scene tables -> data/scenes/
+uv run landcover composite -c $C                           # 12 months x 13 training tiles
+```
+
+- Also run `search` and `composite` for the **held-out tiles** (40RCN 39SWS 37SDB): `predict`
+  and `evaluate` need their composites.
+- Raw bands are deleted after each composite (`--keep-raw` to keep). Interrupted runs resume.
+- Composites (~75 GB for the training set) are kept permanently.
+- Look at `data/composites/<tile>/*.stats.json` for months with many fallback/nodata pixels.
+- Subset months with `-m 1 2 3`. `--force` is only for `search`/`labels`.
+
+## 3. Labels
+
+```bash
+uv run landcover labels -c $C            # needs the tile's composites (for the grid)
+```
+
+Fetches WorldCover 2021 and Esri LULC 2021 and writes, under `data/labels/<tile>/`, the
+consensus label raster, the original-codes stack and the hand-label id raster.
+(Esri LULC is read from Planetary Computer storage with a free anonymous token fetched automatically. `LANDCOVER_ESRI_URL` can override the URL template, e.g. a local copy.)
+
+**Hand labels (optional but recommended before the final model):** a GeoJSON in WGS84 with
+`id` (unique positive integer) and `kind` (`greenhouse` or `orchard`) properties. Set in the config:
+
+```yaml
+hand_labels:
+  path: data/hand_labels/hand_labels.geojson
+```
+
+Re-run `labels`; it rebuilds automatically when this file or label settings change.
+Trees near cropland/built-up are excluded from "other" via `agri_context.radius_m`.
+
+## 4. Sampling
+
+```bash
+uv run landcover sample -c $C            # -> data/samples/samples_<year>_<key>.parquet
+```
+
+Seeded (`sampling.seed`), `per_class_per_tile` pixels per class per tile.
+
+## 5. Training
+
+```bash
+uv run landcover train -c $C
+```
+
+Leave-one-tile-out CV, optional Optuna tuning (`model.tuning.n_trials`, 0 disables;
+set `model.backend: xgboost` to switch library). Writes a new directory
+`runs/<timestamp>_<confighash>/` with `model`, `manifest.json`, `cv_metrics.json`, feature
+importance (and `tuning_trials.json`). To compare with an earlier run (e.g. before/after hand labels):
+
+```bash
+uv run landcover train -c $C --baseline runs/<old_run>    # writes comparison.json
+```
+
+## 6. Prediction
+
+```bash
+RUN=runs/<run_id>
+uv run landcover predict -c $C --run $RUN -t 40RCN 39SWS 37SDB --confidence margin
+```
+
+Outputs in `$RUN/predictions/`: `<tile>_<year>_class.tif` (0 water, 1 agricultural,
+2 human-made, 3 other, 255 nodata; colormap embedded), `_proba.tif` (4 bands, 0-100) and
+optionally `_confidence.tif` (`max` or `margin`). Works on any tile that has 12 composites.
+Options: `--workers N`, `--force`. A killed run resumes from the finished 2048 px blocks.
+It refuses to run if the config's features don't match the run's manifest.
+
+## 7. Evaluation
+
+```bash
+uv run landcover evaluate -c $C --run $RUN        # defaults to the 3 held-out tiles
+```
+
+Needs predictions for those tiles. For the independent test set, create a GeoJSON
+(WGS84, `id` + `class` = water | agricultural | human_made | other; **must not** be the
+training hand-label file) and set:
+
+```yaml
+evaluation:
+  test_set: data/hand_labels/test_set.geojson
+```
+
+Report: `$RUN/evaluation/report.md` (and `.json`): per-tile and aggregate P/R/F1,
+confusion matrices, area-weighted accuracy, independent-set metrics (separate from the
+WorldCover/Esri agreement), and model vs. WorldCover/Esri comparison.
+
+## Recommended order for the first full run
+
+1. `search` + `composite` for one tile/month -> inspect.
+2. `search` + `composite` for all 16 tiles (long; resumable; run overnight).
+3. `labels` for all 16 tiles; prepare hand labels and the test set meanwhile.
+4. `sample` -> `train` (v0, no hand labels) -> note CV metrics.
+5. Add hand labels -> `labels` -> `sample` -> `train --baseline <v0 run>`.
+6. `predict` on held-out tiles -> `evaluate`.
+
+## Troubleshooting
+
+- `no credentials`: set the env vars or `--profile`.
+- `no composite for <tile>; run composite first`: `labels` needs at least one composite for the grid.
+- `features do not match model manifest`: the config's `features.groups` differs from the run's; use the config the run was trained with.
+- `held-out tiles present in training samples`: `sample` was run with held-out tiles; re-run it on the training tiles only.

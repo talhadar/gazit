@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BBox Predict Tool</title>
+<style>
+:root{--bg:#fff;--fg:#1a1a1a;--mut:#666;--card:#f3f3f3;--acc:#0a6cff;--bd:#d0d0d0}
+@media (prefers-color-scheme:dark){:root{--bg:#161616;--fg:#eee;--mut:#999;--card:#232323;--acc:#5aa2ff;--bd:#444}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif;display:flex;flex-direction:column;height:100vh}
+header{display:flex;flex-wrap:wrap;gap:8px;padding:8px 12px;background:var(--card);border-bottom:1px solid var(--bd);align-items:center}
+select,input,button{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:6px;padding:4px 8px}
+button{cursor:pointer}button.primary{background:var(--acc);color:#fff;border-color:var(--acc)}
+#wrap{flex:1;position:relative;overflow:hidden;background:#000;touch-action:none}canvas{display:block;width:100%;height:100%}
+footer{padding:8px 12px;background:var(--card);border-top:1px solid var(--bd);display:flex;flex-direction:column;gap:6px}
+#cmd{font:12px ui-monospace,monospace;background:var(--bg);border:1px solid var(--bd);border-radius:6px;padding:6px;white-space:pre-wrap;word-break:break-all;min-height:2.4em}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.row input[type=number]{width:84px}.mut{color:var(--mut)}
+</style></head><body>
+<header>
+  <label>Composite <select id="comp"></select></label>
+  <label>v2 run <select id="run"></select></label>
+  <label>refine run <select id="refine"><option value="">none</option></select></label>
+  <label>layer <select id="layer"><option value="">none</option></select></label>
+  <label>Confidence <select id="conf"><option>margin</option><option>max</option><option value="">none</option></select></label>
+  <label id="monthL" hidden>Month <input id="month" type="number" min="1" max="12" style="width:60px"></label>
+  <span class="mut" id="meta"></span>
+  <span class="mut">drag = draw bbox · wheel = zoom · shift/right-drag = pan · double-click = fit</span>
+</header>
+<div id="wrap"><canvas id="cv"></canvas></div>
+<footer>
+  <div class="row">window (px) col <input id="col" type="number"> row <input id="row" type="number">
+    w <input id="w" type="number"> h <input id="h" type="number">
+    <button id="clear">Clear</button><span class="mut" id="area"></span></div>
+  <div id="cmd" class="mut">Draw a box on the image…</div>
+  <div class="row"><button id="copy" class="primary" disabled>Copy command</button><span id="msg" class="mut"></span></div>
+</footer>
+<script>
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d');
+let img=null,meta=null,view={x:0,y:0,s:1},box=null,drag=null; // box in full-res px {col,row,w,h}
+let ov=null,ovBox=null; // refined overlay image and its full-res box {col,row,w,h}
+let scale=1; // full-res px per preview px
+const api=async(u)=>{const r=await fetch(u);const j=await r.json();if(j.error)throw new Error(j.error);return j};
+function resize(){const r=cv.parentElement.getBoundingClientRect(),d=devicePixelRatio;cv.width=r.width*d;cv.height=r.height*d;draw()}
+addEventListener('resize',resize);
+// view maps preview px -> screen css px: sx = view.x + px*view.s
+const toFull=(sx,sy)=>[(sx-view.x)/view.s*scale,(sy-view.y)/view.s*scale];
+const toScr=(fx,fy)=>[view.x+fx/scale*view.s,view.y+fy/scale*view.s];
+function fit(){if(!img)return;const r=cv.parentElement.getBoundingClientRect();view.s=Math.min(r.width/img.width,r.height/img.height);
+  view.x=(r.width-img.width*view.s)/2;view.y=(r.height-img.height*view.s)/2;draw()}
+function draw(){const d=devicePixelRatio;ctx.setTransform(d,0,0,d,0,0);ctx.clearRect(0,0,cv.width,cv.height);
+  if(!img)return;ctx.imageSmoothingEnabled=view.s<2;ctx.drawImage(img,view.x,view.y,img.width*view.s,img.height*view.s);
+  if(ov&&ovBox){const[a,b]=toScr(ovBox.col,ovBox.row),[c,e]=toScr(ovBox.col+ovBox.w,ovBox.row+ovBox.h);
+    ctx.imageSmoothingEnabled=false;ctx.drawImage(ov,a,b,c-a,e-b)}
+  if(box){const[a,b]=toScr(box.col,box.row),[c,e]=toScr(box.col+box.w,box.row+box.h);
+    ctx.fillStyle='rgba(255,220,0,.15)';ctx.fillRect(a,b,c-a,e-b);ctx.strokeStyle='#ffdc00';ctx.lineWidth=2;ctx.strokeRect(a,b,c-a,e-b)}}
+function pos(ev){const r=cv.getBoundingClientRect();return[ev.clientX-r.left,ev.clientY-r.top]}
+cv.addEventListener('contextmenu',e=>e.preventDefault());
+cv.addEventListener('pointerdown',ev=>{if(!img)return;cv.setPointerCapture(ev.pointerId);const[sx,sy]=pos(ev);
+  if(ev.shiftKey||ev.button!==0)drag={pan:true,sx,sy,vx:view.x,vy:view.y};
+  else{const[fx,fy]=toFull(sx,sy);drag={pan:false,fx,fy}}});
+cv.addEventListener('pointermove',ev=>{if(!drag)return;const[sx,sy]=pos(ev);
+  if(drag.pan){view.x=drag.vx+sx-drag.sx;view.y=drag.vy+sy-drag.sy;draw();return}
+  const[fx,fy]=toFull(sx,sy),cl=(v,m)=>Math.max(0,Math.min(m,v));
+  const x0=cl(Math.min(drag.fx,fx),meta.width),x1=cl(Math.max(drag.fx,fx),meta.width),y0=cl(Math.min(drag.fy,fy),meta.height),y1=cl(Math.max(drag.fy,fy),meta.height);
+  box={col:Math.round(x0),row:Math.round(y0),w:Math.round(x1-x0),h:Math.round(y1-y0)};fields();draw()});
+cv.addEventListener('pointerup',()=>{const was=drag&&!drag.pan;drag=null;if(was)update()});
+cv.addEventListener('dblclick',fit);
+cv.addEventListener('wheel',ev=>{ev.preventDefault();const[sx,sy]=pos(ev),k=Math.exp(-ev.deltaY*0.0015),ns=Math.max(.05,Math.min(80,view.s*k));
+  view.x=sx-(sx-view.x)*ns/view.s;view.y=sy-(sy-view.y)*ns/view.s;view.s=ns;draw()},{passive:false});
+function fields(){for(const k of['col','row','w','h'])$(k).value=box?box[k]:'';
+  $('area').textContent=box?`${(box.w*box.h/1e6).toFixed(2)} Mpx · ~${(box.w*box.h*1e-4).toFixed(1)} km²`:''}
+for(const k of['col','row','w','h'])$(k).addEventListener('change',()=>{box=box||{col:0,row:0,w:0,h:0};
+  box[k]=Math.max(0,parseInt($(k).value)||0);draw();update()});
+$('clear').onclick=()=>{box=null;fields();draw();update()};
+let seq=0;
+async function update(){const cmd=$('cmd'),cp=$('copy');cp.disabled=true;
+  if(!box||box.w<1||box.h<1||!$('run').value){cmd.textContent=$('run').value?'Draw a box on the image…':'No trained v2 run found in runs/v2_*';cmd.className='mut';return}
+  const my=++seq;
+  try{const p=new URLSearchParams({path:meta.path,run:$('run').value,col:box.col,row:box.row,w:box.w,h:box.h,width:meta.width,height:meta.height,
+      confidence:$('conf').value,month:$('month').value||'',refine:$('refine').value});
+    const r=await api('/api/command?'+p);if(my!==seq)return;
+    const[c,rw,w,h]=r.window;box={col:c,row:rw,w,h};fields();draw();cmd.textContent=r.command;cmd.className='';cp.disabled=false}
+  catch(e){cmd.textContent=e.message}}
+$('copy').onclick=async()=>{const t=$('cmd').textContent;try{await navigator.clipboard.writeText(t)}catch{
+  const r=document.createRange();r.selectNodeContents($('cmd'));getSelection().removeAllRanges();getSelection().addRange(r);document.execCommand('copy')}
+  $('msg').textContent='Copied ✓';setTimeout(()=>$('msg').textContent='',1500)};
+for(const id of['run','conf','month','refine'])$(id).addEventListener('change',update);
+// refined overlays: layers already predicted with the selected refine run for this composite
+const layerOpts=[]; // {label,name,kind,window}
+async function loadLayers(){const sel=$('layer');sel.length=1;layerOpts.length=0;ov=null;ovBox=null;draw();
+  if(!$('refine').value||!meta)return;
+  try{const r=await api('/api/layers?'+new URLSearchParams({path:meta.path,refine:$('refine').value}));
+    for(const l of r.layers)for(const kind of['proba','class']){const w=l.window;
+      layerOpts.push({name:l.name,kind,window:w});
+      sel.append(Object.assign(document.createElement('option'),{value:layerOpts.length-1,
+        textContent:(kind==='proba'?'P(building) ':'refined classes ')+(w?`window ${w.join(',')}`:'full image')}))}}
+  catch(e){$('msg').textContent=e.message}}
+$('layer').onchange=()=>{ov=null;ovBox=null;draw();const v=$('layer').value;if(v==='')return;const o=layerOpts[+v];
+  const w=o.window||[0,0,meta.width,meta.height];const im=new Image();
+  im.onload=()=>{ov=im;ovBox={col:w[0],row:w[1],w:w[2],h:w[3]};draw()};
+  im.src='/layer.png?'+new URLSearchParams({refine:$('refine').value,name:o.name,kind:o.kind})};
+$('refine').addEventListener('change',loadLayers);
+async function load(path){$('meta').textContent='loading…';box=null;fields();update();
+  try{meta=await api('/api/info?path='+encodeURIComponent(path))}catch(e){$('meta').textContent=e.message;return}
+  scale=meta.width/Math.min(meta.width,Math.round(meta.width*Math.min(1,2400/Math.max(meta.width,meta.height))));
+  img=new Image();loadLayers();img.onload=()=>{fit();$('meta').textContent=`${meta.width}×${meta.height}px · ${meta.crs}`};
+  img.src='/preview.png?path='+encodeURIComponent(path);
+  $('monthL').hidden=meta.month!==null;$('month').value=meta.month||'';$('comp').value=path}
+$('comp').onchange=()=>load($('comp').value);
+(async()=>{resize();const l=await api('/api/list');
+  const opt=(s,v)=>Object.assign(document.createElement('option'),{value:v,textContent:v});
+  let comps=l.composites;if(l.initial&&!comps.includes(l.initial))comps=[l.initial,...comps];
+  comps.forEach(c=>$('comp').append(opt(0,c)));l.runs.forEach(r=>$('run').append(opt(0,r)));
+  (l.refine_runs||[]).forEach(r=>$('refine').append(opt(0,r)));
+  const first=l.initial||comps[0];if(first)load(first);else $('meta').textContent='no composites found in data/composites'})();
+</script></body></html>
