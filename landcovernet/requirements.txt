@@ -1,8 +1,0 @@
-numpy
-rasterio
-affine
-botocore
-boto3
-xgboost
-pystac_client
-scikit-learn
