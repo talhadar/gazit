@@ -18,6 +18,7 @@ dependencies = [
     "duckdb>=2.0.0",
     "shapely>=2.2.0",
     "pyproj>=3.7.2",
+    "python-dotenv>=1.2.4",
 ]
 
 [project.scripts]
@@ -37,6 +38,7 @@ ui = [
     "pillow>=11.0",
     "openpyxl>=3.1",
     "matplotlib>=3.11.2",
+    "truststore>=0.10.5",
 ]
 
 [build-system]
