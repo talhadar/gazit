@@ -208,7 +208,16 @@ class JobStore:
             path = self.folder(job["id"]) / "job.json"
             tmp = path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(job, indent=1), encoding="utf-8")
-            os.replace(tmp, path)
+            # On Windows os.replace raises "Access is denied" while another handle (the UI polling
+            # job.json, antivirus, the indexer) has the target open: retry briefly.
+            for attempt in range(40):
+                try:
+                    os.replace(tmp, path)
+                    return
+                except PermissionError:
+                    if attempt == 39:
+                        raise
+                    time.sleep(0.05)
 
     def load(self, job_id: str) -> dict:
         path = self.folder(job_id) / "job.json"

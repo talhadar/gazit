@@ -5,7 +5,17 @@ import argparse
 import sys
 
 
+def _use_system_certs() -> None:
+    """Trust the OS certificate store (needed behind TLS-inspecting corporate networks)."""
+    try:
+        import truststore
+        truststore.inject_into_ssl()
+    except ImportError:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _use_system_certs()
     ap = argparse.ArgumentParser(prog="landcover_ui", description="Local web UI for AOI composites and classification")
     ap.add_argument("--host", default="127.0.0.1", help="bind address (default: 127.0.0.1, this machine only)")
     ap.add_argument("--port", type=int, default=8765)
