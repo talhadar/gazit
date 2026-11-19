@@ -1,6 +1,6 @@
 """CDSE S3 credentials. Read only from env vars or a named profile; never from config/code.
 
-Env vars:  CDSE_S3_ACCESS_KEY, CDSE_S3_SECRET_KEY
+Env vars:  CDSE_S3_ACCESS_KEY, CDSE_S3_SECRET_KEY (also read from a .env file; real env vars win)
 Profile:   an INI section in ~/.aws/credentials (override file with CDSE_CREDENTIALS_FILE),
            selected by the `profile` argument or CDSE_PROFILE.
 """
@@ -10,6 +10,8 @@ import configparser
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from dotenv import find_dotenv, load_dotenv
 
 ENDPOINT_URL = "https://eodata.dataspace.copernicus.eu"
 
@@ -26,7 +28,10 @@ class S3Credentials:
 
 
 def load_credentials(profile: str | None = None, env: dict[str, str] | None = None) -> S3Credentials:
-    env = os.environ if env is None else env
+    if env is None:
+        # Pick up a .env from the working directory or a parent; real env vars take precedence.
+        load_dotenv(find_dotenv(usecwd=True), override=False)
+        env = os.environ
     profile = profile or env.get("CDSE_PROFILE")
     if not profile:
         ak, sk = env.get("CDSE_S3_ACCESS_KEY"), env.get("CDSE_S3_SECRET_KEY")
