@@ -31,6 +31,13 @@ dev = [
     "pytest>=8.0",
     "responses>=0.25",
 ]
+ui = [
+    "fastapi>=0.162.4",
+    "uvicorn>=0.54.0",
+    "pillow>=11.0",
+    "openpyxl>=3.1",
+    "matplotlib>=3.11.2",
+]
 
 [build-system]
 requires = ["hatchling"]
