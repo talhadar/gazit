@@ -1,0 +1,35 @@
+# v2 single-image model: one monthly composite in, one class map out. Same labels/tiles as v1.
+# sampling.per_class_per_tile is split evenly over the 12 months.
+year: 2021
+tiles:
+  train: [36RUV, 36SXA, 36RYV, 36SYC, 37RBM, 37SEA, 38SMB, 38RPV, 39SUB, 38RPN, 40QFM, 38PMB, 36QVL]
+  holdout: [40RCN, 39SWS, 37SDB]
+compositing:
+  scl_bad: [0, 1, 3, 8, 9, 10]
+  scl_valid: [2, 4, 5, 6, 7, 11]
+  dilate_classes: [3, 8, 9]
+  dilation_px_20m: 2
+classes:
+  names: {0: water, 1: agricultural, 2: human_made, 3: other}
+  nodata: 255
+  worldcover: {water: [80], agricultural: [40], human_made: [50], other: [10, 20, 30, 60, 70, 95, 100]}
+  esri: {water: [1], agricultural: [5], human_made: [7], other: [2, 8, 9, 11]}
+features:
+  groups: [single_bands, single_spatial, single_month]
+sampling:
+  per_class_per_tile: 20000
+  seed: 42
+  hand_label_share: 0.25
+hand_labels:
+  # path: data/hand_labels/hand_labels.geojson   # set once greenhouse/orchard polygons exist
+  kinds: {greenhouse: agricultural, orchard: agricultural}
+agri_context:
+  radius_m: 200
+  tree_codes: {worldcover: [10], esri: [2]}
+  context_classes: [agricultural, human_made]
+model:
+  backend: lightgbm
+  params: {learning_rate: 0.1}   # fewer trees than v1's 0.05 -> faster prediction
+  tuning: {n_trials: 0, seed: 42, max_rows: 300000}   # n_trials 0 = off; try ~15 for cheap tuning
+# evaluation:
+#   test_set: data/hand_labels/test_set.geojson   # independent polygons, property "class" = class name

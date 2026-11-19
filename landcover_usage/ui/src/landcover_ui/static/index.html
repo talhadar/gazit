@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Landcover Atlas</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT,WONK@0,9..144,400..700,0..100,0..1;1,9..144,400..600,0..100,0..1&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/vendor/leaflet.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="panel" id="panel">
+    <header class="masthead">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+        <circle cx="16" cy="16" r="9.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
+        <circle cx="16" cy="16" r="3" fill="currentColor"/>
+        <path d="M16 1v8M16 23v8M1 16h8M23 16h8" stroke="currentColor" stroke-width="1.4" fill="none"/>
+      </svg>
+      <div>
+        <h1>Landcover <em>Atlas</em></h1>
+        <p class="tagline">Sentinel-2 composites &middot; area &amp; period</p>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button type="button" role="tab" id="tab-plan" aria-selected="true" aria-controls="view-plan">New job</button>
+      <button type="button" role="tab" id="tab-jobs" aria-selected="false" aria-controls="view-jobs">Jobs <span id="jobs-badge" class="badge" hidden>0</span></button>
+      <button type="button" role="tab" id="tab-stats" aria-selected="false" aria-controls="view-stats">Statistics</button>
+    </nav>
+
+    <div id="view-plan" role="tabpanel" aria-labelledby="tab-plan">
+    <section class="block" style="--i:0">
+      <h2><span class="num">01</span> Area</h2>
+      <form class="place-search" id="place-form" role="search" autocomplete="off">
+        <input type="text" id="place-q" placeholder="Find a place, e.g. Haifa District" aria-label="Search for a place" role="combobox" aria-expanded="false" aria-controls="place-results" aria-autocomplete="list" spellcheck="false" maxlength="200">
+        <button type="submit" id="place-go" class="btn">Search</button>
+      </form>
+      <p class="attrib" id="place-attrib">Place search &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></p>
+      <ul id="place-results" class="place-results" role="listbox" hidden></ul>
+      <p id="place-error" class="notes err" role="alert" hidden></p>
+      <div class="btn-row">
+        <button type="button" id="btn-draw" class="btn" aria-pressed="false">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.5 1.5"/></svg>
+          Draw rectangle
+        </button>
+        <label class="btn" for="file-aoi" id="btn-upload" tabindex="0">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 11V2.5M4.5 6 8 2.5 11.5 6M2.5 10.5v3h11v-3" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+          Upload GeoJSON
+        </label>
+        <input type="file" id="file-aoi" accept=".geojson,.json,application/geo+json,application/json" hidden>
+        <button type="button" id="btn-clear" class="btn btn-quiet" disabled>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6"/></svg>
+          Delete area
+        </button>
+      </div>
+      <p class="hint" id="area-hint">Search for a place, draw on the map, or drop a GeoJSON file anywhere on this page. One area at a time.</p>
+      <div id="area-readout" class="readout" hidden></div>
+      <ul id="area-warnings" class="notes warn" hidden></ul>
+      <p id="area-error" class="notes err" role="alert" hidden></p>
+
+      <label class="field">
+        <span>Area name</span>
+        <input type="text" id="in-name" placeholder="e.g. Jezreel valley" autocomplete="off" spellcheck="false">
+        <small id="name-safe" class="mono"></small>
+      </label>
+    </section>
+
+    <section class="block" style="--i:1">
+      <h2><span class="num">02</span> Period</h2>
+      <div class="dates">
+        <label class="field"><span>From</span><input type="date" id="in-from"></label>
+        <label class="field"><span>To</span><input type="date" id="in-to"></label>
+      </div>
+      <div class="seg" role="radiogroup" aria-label="Which months to build">
+        <label><input type="radio" name="months-mode" value="range" checked><span>Every month in range</span></label>
+        <label><input type="radio" name="months-mode" value="endpoints"><span>Start and end month only</span></label>
+      </div>
+      <p class="hint" id="dates-hint">Dates round out to whole calendar months. Every month from the first to the last is built.</p>
+      <p id="date-error" class="notes err" role="alert" hidden></p>
+      <div id="months" class="months" aria-label="Months in the plan"></div>
+    </section>
+
+    <section class="block" id="plan-block" style="--i:2">
+      <h2><span class="num">03</span> Plan <span id="plan-busy" class="busy" hidden>updating&hellip;</span></h2>
+      <div id="plan-empty" class="empty">Choose an area and a period to see what a job would use.</div>
+      <div id="plan-body" hidden>
+        <p id="plan-summary" class="summary"></p>
+        <dl class="facts">
+          <div><dt>Projection</dt><dd id="fact-proj" class="mono"></dd></div>
+          <div><dt>Tiles</dt><dd id="fact-tiles" class="mono"></dd></div>
+        </dl>
+        <ul id="plan-warnings" class="notes warn" hidden></ul>
+        <div class="matrix-wrap"><table id="matrix" class="matrix" aria-label="Tile by month plan"></table></div>
+        <ul class="key" aria-hidden="true">
+          <li><i class="sw cached"></i>cached</li>
+          <li><i class="sw todo"></i>to build</li>
+          <li><i class="sw future"></i>future</li>
+        </ul>
+        <p id="redundant-note" class="hint" hidden></p>
+        <div id="confirm" class="confirm" hidden>
+          <label class="check"><input type="checkbox" id="in-confirm">
+            <span><strong id="confirm-count"></strong> composites to build &mdash; that is more than <span id="confirm-limit">20</span>. Confirm to continue.</span>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="run-block" style="--i:3">
+      <h2><span class="num">04</span> Model &amp; access</h2>
+      <label class="field first">
+        <span>Land-cover model</span>
+        <select id="in-model" aria-describedby="model-info"></select>
+        <small id="model-info" class="mono"></small>
+      </label>
+      <label class="check refine" id="refine-row">
+        <input type="checkbox" id="in-refine" disabled>
+        <span>
+          Building refinement <em class="tag-exp">experimental</em>
+          <small id="refine-info" class="mono"></small>
+        </span>
+      </label>
+      <label class="check" id="keep-row">
+        <input type="checkbox" id="in-keep">
+        <span>
+          Keep downloaded composites
+          <small class="mono">&asymp;1.2 GB per tile-month. Off: deleted once a month is classified.</small>
+        </span>
+      </label>
+      <div class="field" role="group" aria-labelledby="output-label">
+        <span id="output-label">Results folder</span>
+        <div class="with-btn">
+          <input type="text" id="in-output-dir" class="mono" aria-label="Results folder" spellcheck="false" autocomplete="off"
+                 placeholder="Default: inside the data folder" aria-describedby="output-info">
+          <button type="button" id="btn-output-browse" class="btn">Browse&hellip;</button>
+        </div>
+        <small id="output-info" class="mono">Absolute path. Results go in a subfolder named after the job.
+          <button type="button" id="btn-output-reset" class="linklike" hidden>Reset to default</button></small>
+      </div>
+      <label class="field">
+        <span>Credential profile</span>
+        <select id="in-profile"></select>
+      </label>
+      <p id="cred-status" class="cred" role="status" data-state="idle"><i></i><span>Not checked yet.</span></p>
+      <button type="button" id="btn-start" class="btn btn-primary" disabled>Queue job</button>
+      <p class="hint" id="start-hint"></p>
+    </section>
+    </div>
+
+    <div id="view-jobs" role="tabpanel" aria-labelledby="tab-jobs" hidden>
+      <section class="block" style="--i:0">
+        <h2><span class="num">&#9654;</span> Jobs</h2>
+        <div id="jobs-empty" class="empty">No jobs yet. Queue one from the first tab.</div>
+        <ul id="jobs" class="jobs"></ul>
+      </section>
+    </div>
+
+    <div id="view-stats" role="tabpanel" aria-labelledby="tab-stats" hidden>
+      <section class="block picker" id="picker" style="--i:0">
+        <h2><span class="num">&#9707;</span> Class maps</h2>
+        <p class="hint first">Class maps from the <span class="mono">data</span> and <span class="mono">runs</span> folders, grouped by area. Tick months of one area to load them together.</p>
+        <div class="pk-bar">
+          <input type="search" id="pk-filter" placeholder="Filter by area, job or file" aria-label="Filter class maps" autocomplete="off" spellcheck="false">
+          <button type="button" id="pk-refresh" class="btn btn-quiet" title="Rescan the folders">Rescan</button>
+        </div>
+        <p id="pk-status" class="hint mono" role="status"></p>
+        <div id="pk-groups" class="pk-groups"></div>
+        <div class="pk-load">
+          <button type="button" id="pk-load" class="btn btn-primary" disabled>Load</button>
+          <button type="button" id="pk-clear" class="btn btn-quiet" disabled>Clear</button>
+        </div>
+      </section>
+    </div>
+
+    <footer class="foot">
+      <span id="conn" class="mono">server &middot; 127.0.0.1</span>
+    </footer>
+  </aside>
+
+  <main class="stage">
+    <div id="map" aria-label="Map"></div>
+    <div class="basemaps" id="basemaps" role="radiogroup" aria-label="Basemap"></div>
+    <section class="viewer" id="viewer" aria-label="Result viewer" hidden>
+      <header class="v-head">
+        <div class="v-id">
+          <span class="v-kicker mono" id="v-kicker">Results</span>
+          <h3 id="v-title"></h3>
+          <span class="mono v-model" id="v-model"></span>
+        </div>
+        <button type="button" id="v-close" class="btn btn-quiet" aria-label="Close viewer">Close</button>
+      </header>
+      <div class="v-row">
+        <label for="v-month">Month</label>
+        <input type="range" id="v-month" min="0" max="0" step="1" value="0">
+        <output id="v-month-out" class="mono" for="v-month"></output>
+      </div>
+      <div class="v-ticks" id="v-ticks" aria-hidden="true"></div>
+      <p id="v-flag" class="v-flag" hidden></p>
+      <div class="v-row">
+        <label for="v-alpha">Class layer</label>
+        <input type="range" id="v-alpha" min="0" max="100" step="1" value="60">
+        <output id="v-alpha-out" class="mono" for="v-alpha">60%</output>
+      </div>
+      <div class="v-foot">
+        <button type="button" id="v-blink" class="btn" aria-pressed="true" title="Toggle the class layer (C)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8s2.6-4.5 7-4.5S15 8 15 8s-2.600 4.500-7 4.500S1 8 1 8z" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg>
+          Classes
+        </button>
+        <span class="v-keys mono"><kbd>C</kbd> blink <kbd>[</kbd> <kbd>]</kbd> alpha &plusmn;10%</span>
+        <span class="v-busy mono" id="v-busy" hidden>rendering&hellip;</span>
+      </div>
+    </section>
+    <div class="rail" id="rail" hidden>
+      <aside class="legend" id="legend" aria-label="Legend" hidden>
+        <h3>Classes</h3>
+        <ul id="legend-list"></ul>
+        <button type="button" id="legend-all" class="btn btn-quiet">Show all</button>
+      </aside>
+      <aside class="stats" id="stats" aria-label="Class statistics">
+        <div class="st-tabs" role="tablist" aria-label="Statistics">
+          <button type="button" role="tab" id="st-tab-month" aria-selected="true" aria-controls="st-month">This month</button>
+          <button type="button" role="tab" id="st-tab-compare" aria-selected="false" aria-controls="st-compare">Compare</button>
+        </div>
+        <p class="st-why mono" id="st-why" hidden></p>
+        <div id="st-month" role="tabpanel" aria-labelledby="st-tab-month">
+          <p class="st-sub mono" id="st-sub"></p>
+          <p class="st-busy mono" id="st-busy" hidden>counting pixels&hellip;</p>
+          <p class="st-err mono" id="st-err" role="alert" hidden></p>
+          <table class="st-table" id="st-table" hidden>
+            <thead><tr><th scope="col" colspan="2">Class</th><th scope="col" class="n">Pixels</th><th scope="col" class="n">%</th></tr></thead>
+            <tbody id="st-body"></tbody>
+            <tfoot id="st-foot"></tfoot>
+          </table>
+        </div>
+        <div id="st-compare" role="tabpanel" aria-labelledby="st-tab-compare" hidden>
+          <div class="cp-pick">
+            <label class="cp-sel"><span>From</span><select id="cp-from" aria-label="From month"></select></label>
+            <i class="cp-arrow" aria-hidden="true">&rarr;</i>
+            <label class="cp-sel"><span>To</span><select id="cp-to" aria-label="To month"></select></label>
+          </div>
+          <p class="cp-how"><span id="cp-note"></span> <button type="button" id="cp-reset" class="linklike" hidden>reset to rule</button></p>
+          <p class="st-busy mono" id="cp-busy" hidden>comparing&hellip;</p>
+          <p class="st-err mono" id="cp-err" role="alert" hidden></p>
+          <ul class="cp-warn" id="cp-warn" hidden></ul>
+          <table class="st-table cp-table" id="cp-table" hidden>
+            <thead><tr><th scope="col">Class</th><th scope="col" class="n" id="cp-h-from">From</th><th scope="col" class="n" id="cp-h-to">To</th><th scope="col" class="n">Change</th></tr></thead>
+            <tbody id="cp-body"></tbody>
+            <tfoot id="cp-foot"></tfoot>
+          </table>
+          <section id="tr-wrap" class="tr-wrap" hidden>
+            <h4 class="tr-h">What became what</h4>
+            <p class="tr-msg" id="tr-msg" role="note" hidden></p>
+            <div id="tr-main" hidden>
+              <ol class="tr-top" id="tr-top" aria-label="Largest class changes"></ol>
+              <div class="tr-bar">
+                <span class="tr-cap">From in rows, to in columns</span>
+                <div class="tr-tog" role="group" aria-label="Matrix values">
+                  <button type="button" id="tr-px" aria-pressed="true">Pixels</button>
+                  <button type="button" id="tr-pc" aria-pressed="false">Row %</button>
+                </div>
+              </div>
+              <div class="tr-scroll"><table class="tr-table" id="tr-table"></table></div>
+              <p class="tr-ex mono" id="tr-ex"></p>
+            </div>
+          </section>
+          <section class="ex-wrap" id="ex-wrap" aria-label="Export">
+            <div class="ex-btns">
+              <button type="button" id="ex-xlsx" class="ex-btn" disabled>Export to Excel</button>
+              <button type="button" id="ex-bar" class="ex-btn" disabled>Bar chart (PNG)</button>
+              <button type="button" id="ex-flow" class="ex-btn" disabled>Flow chart (PNG)</button>
+            </div>
+            <p class="ex-why mono" id="ex-why" role="status"></p>
+          </section>
+        </div>
+      </aside>
+    </div>
+    <div class="coords mono" id="coords">&mdash;</div>
+    <div class="chip-offline mono" id="offline" hidden>basemap unreachable</div>
+    <div class="dropveil" id="dropveil" hidden><div>Drop GeoJSON to set the area</div></div>
+    <div class="toast" id="toast" role="status" hidden></div>
+  </main>
+</div>
+<div class="fb-veil" id="fb" hidden>
+  <div class="fb-dialog" role="dialog" aria-modal="true" aria-labelledby="fb-title">
+    <header class="fb-head">
+      <h3 id="fb-title">Choose a results folder</h3>
+      <button type="button" id="fb-x" class="btn btn-quiet" aria-label="Cancel">Esc</button>
+    </header>
+    <p class="fb-path mono" id="fb-path" title=""></p>
+    <div class="fb-body">
+      <nav class="fb-short" id="fb-short" aria-label="Shortcuts"></nav>
+      <div class="fb-main">
+        <p class="fb-err mono" id="fb-err" role="alert" hidden></p>
+        <ul class="fb-list" id="fb-list" aria-label="Folders"></ul>
+      </div>
+    </div>
+    <form class="fb-new" id="fb-new" hidden>
+      <input type="text" id="fb-new-name" placeholder="New folder name" aria-label="New folder name" autocomplete="off" spellcheck="false">
+      <button type="submit" class="btn">Create</button>
+      <button type="button" id="fb-new-cancel" class="btn btn-quiet">Cancel</button>
+    </form>
+    <p class="fb-err mono" id="fb-new-err" role="alert" hidden></p>
+    <footer class="fb-foot">
+      <button type="button" id="fb-mk" class="btn btn-quiet">+ New folder</button>
+      <span class="fb-gap"></span>
+      <button type="button" id="fb-cancel" class="btn btn-quiet">Cancel</button>
+      <button type="button" id="fb-use" class="btn btn-primary">Use this folder</button>
+    </footer>
+  </div>
+</div>
+<script src="/static/vendor/leaflet.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
