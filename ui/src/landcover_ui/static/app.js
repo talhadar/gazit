@@ -886,6 +886,13 @@
     pollJobs();
   }
 
+  const CADENCE_LABELS = { 1: "Monthly", 6: "Every 6 months", 12: "Yearly" };
+  const jobMonth = (m) => `${MONTHS[m.month - 1]} ${m.year}`;
+  function cadenceSummary(j, months) {
+    const span = months.length ? ` · ${jobMonth(months[0])} → ${jobMonth(months[months.length - 1])}` : "";
+    return `${CADENCE_LABELS[j.every_months] || `Every ${j.every_months} months`}${span} · ${months.length} months`;
+  }
+
   function paintJob(v, j) {
     v.data = j;
     const q = j.queue_position ? ` · queue #${j.queue_position}` : "";
@@ -896,7 +903,7 @@
     const months = j.months || [];
     const done = months.filter((m) => m.status === "done" || m.status === "partial").length;
     const attn = months.filter((m) => m.attention).length;
-    const meta = [`${done}/${months.length} months`, j.model ? j.model.id : "no model", (j.options && j.options.refine) ? "refined" : null,
+    const meta = [j.every_months ? cadenceSummary(j, months) : `${done}/${months.length} months`, j.model ? j.model.id : "no model", (j.options && j.options.refine) ? "refined" : null,
       j.months_mode === "endpoints" ? "start & end" : null, attn ? `${attn} need attention` : null, jobAge(j.created) + q].filter(Boolean);
     v.li.querySelector(".job-meta").replaceChildren(...meta.map((t) => el("span", "", t)));
     v.outdir.textContent = j.output_dir ? `Results: ${j.output_dir}` + (j.output_exists === false ? " — folder not found" : "") : "";

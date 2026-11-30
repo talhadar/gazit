@@ -286,6 +286,8 @@ class JobStore:
                    "projection": plan["projection"],
                    "tiles": [t["tile"] for t in plan["tiles"]["selected"]],
                    "plan": plan, "months": months, "summary": None}
+            if plan.get("every_months") is not None:     # cadence jobs; older records have only months_mode
+                job.update(every_months=plan["every_months"], start=plan.get("start"), end=plan.get("end"))
             self.save(job)
             self.log_path(job_id).touch()
             self.sync_log(job_id)
