@@ -81,7 +81,7 @@ def env(tmp_path):
     store = JobStore(tmp_path / "jobs")
 
     def build(**kw):
-        fake = Fake(store.root, **kw)
+        fake = Fake(store.local_root, **kw)
         fake.deleted = []
         return fake, JobRunner(store, executor=fake, composite_exists=fake.exists,
                                composite_delete=fake.delete)
@@ -98,7 +98,7 @@ def test_job_folder_holds_polygon_description_and_log(env):
     fake, runner = build()
     job = new_job(store)
     runner.run_job(job["id"])
-    folder = store.folder(job["id"])
+    folder = store.folder((job["id"])).local_path()
     assert json.loads((folder / "aoi.geojson").read_text()) == AOI
     desc = json.loads((folder / "job.json").read_text())
     assert desc["status"] == "done" and desc["tiles"] == ["36RUV", "36RVV"] and desc["projection"]["epsg"] == 32636
@@ -130,7 +130,7 @@ def test_all_composites_deleted_after_a_done_month_even_cached_ones(env):
     fake, runner = build(cached={("36RUV", 2024, 1)})
     job = runner.run_job(new_job(store)["id"])
     assert len(fake.deleted) == 6 and ("36RUV", 2024, 1) in fake.deleted
-    assert "cleanup 2024-01: deleted 2 file(s), freed 2 MB" in (store.folder(job["id"]) / "job.log").read_text()
+    assert "cleanup 2024-01: deleted 2 file(s), freed 2 MB" in (store.folder((job["id"])).local_path() / "job.log").read_text()
 
 
 def test_composites_deleted_after_a_partial_month(env):
@@ -368,7 +368,7 @@ def test_unknown_and_unsafe_job_ids_are_rejected(env):
     with pytest.raises(JobError):
         store.load("nope")
     with pytest.raises(JobError):
-        store.folder("../escape")
+        store.folder(("../escape")).local_path()
 
 
 def test_read_log_tails_from_offset(env):
@@ -636,9 +636,9 @@ def test_cancel_stops_both_blocked_executors_and_nothing_is_written_afterwards(e
     assert [(m["status"], m["reason"]) for m in job["months"]] == [
         ("waiting", "cancelled"), ("waiting", "cancelled"), ("waiting", None)]
     assert fake.deleted == []
-    before = (store.folder(job_id) / "job.json").read_text()
+    before = (store.folder((job_id)).local_path() / "job.json").read_text()
     time.sleep(0.4)
-    assert (store.folder(job_id) / "job.json").read_text() == before     # no lane writes after cancelled
+    assert (store.folder((job_id)).local_path() / "job.json").read_text() == before     # no lane writes after cancelled
     assert not any(th.name == "job-download" and th.is_alive() for th in threading.enumerate())
 
 

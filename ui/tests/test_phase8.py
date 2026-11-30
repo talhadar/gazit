@@ -66,7 +66,7 @@ def job(tmp_path, monkeypatch):
         j = s.store.create(rect, plan, name="field", config="x.yaml",
                            model={"id": "v2_new", "run": "r", "classes": {"0": "water", "1": "agri", "2": "human", "3": "other"}},
                            options={"refine": False})
-        folder = s.store.folder(j["id"])
+        folder = s.store.folder((j["id"])).local_path()
         for m, status in zip(j["months"], ("done", "partial", "failed")):
             m["status"] = status
         for m in j["months"][:2]:

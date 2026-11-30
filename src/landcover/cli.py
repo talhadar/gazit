@@ -5,14 +5,16 @@ import argparse
 import json
 import logging
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 from . import __version__
 from .config import Config, load_config, validate_tile
 from .logging_setup import setup_logging
-from .paths import storage
-from .storage import STORAGE_ENV, StorageNotConfigured
+from .paths import location, storage
+from .storage import STORAGE_ENV, Ref, StorageNotConfigured
 
 log = logging.getLogger("landcover")
 
@@ -86,7 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="plan only the from-month and the to-month, not every month between them")
     sp.add_argument("--plan", action="store_true",
                     help="print the tile-by-month plan as JSON and exit")
-    sp.add_argument("--out-dir", type=Path, help="job folder (default: the jobs location/<name>)")
+    sp.add_argument("--out-dir", help="results folder, local path or s3:// prefix (default: the jobs location/<name>)")
     sp.add_argument("--no-mask", action="store_true",
                     help="keep imagery outside the polygon (default: reflectance 0, quality 2)")
     sp.add_argument("--buffer", type=int, default=0, metavar="PX",
@@ -106,8 +108,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def run_mosaic(args: argparse.Namespace, cfg: Config | None = None) -> int:
-    from .aoi import AoiError, build_plan, load_aoi, select_tiles, target_epsg
-    from .mosaic import MosaicError, download_missing, mosaic_month, mosaic_name
+    from .aoi import AoiError, build_plan, load_aoi
     from .paths import jobs_dir
     try:
         aoi = load_aoi(args.area)
@@ -123,16 +124,38 @@ def run_mosaic(args: argparse.Namespace, cfg: Config | None = None) -> int:
         sys.stdout.write("\n")
         return 0
     name = plan["name"] or "area"
-    if args.out_dir:
-        out_dir = args.out_dir
-    else:
-        job_ref = jobs_dir() / name
-        out_dir = job_ref.local_path()
-        if out_dir is None:
-            print("error: the jobs location is not local; pass --out-dir", file=sys.stderr)
-            return 2
+    target = location(args.out_dir) if args.out_dir else jobs_dir() / name
+    out_dir = target.local_path()
+    remote_out = None
+    if out_dir is None:     # results go to S3: build in a local work folder, publish each month when it is done
+        remote_out = target
+        work_root = storage().resolved_cache_root / "mosaic-work"
+        work_root.mkdir(parents=True, exist_ok=True)
+        out_dir = Path(tempfile.mkdtemp(prefix=f"{name}-", dir=work_root))
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "aoi.geojson").write_text(json.dumps(aoi.geojson()), encoding="utf-8")
+    try:
+        return _mosaic_months(args, cfg, aoi, plan, name, out_dir, remote_out)
+    finally:
+        if remote_out is not None:
+            shutil.rmtree(out_dir, ignore_errors=True)
+
+
+def _publish_staged(out_dir: Path, remote: Ref, prefixes: tuple[str, ...]) -> None:
+    """Upload the files in ``out_dir`` whose name starts with one of ``prefixes`` to ``remote``, then drop them."""
+    for f in sorted(out_dir.iterdir()):
+        if f.is_file() and f.name.startswith(prefixes):
+            with (remote / f.name).write() as dest:
+                shutil.copyfile(f, dest)
+            f.unlink()
+
+
+def _mosaic_months(args: argparse.Namespace, cfg: Config | None, aoi, plan: dict, name: str, out_dir: Path,
+                   remote_out: Ref | None) -> int:
+    from .aoi import select_tiles, target_epsg
+    from .mosaic import MosaicError, download_missing, mosaic_month, mosaic_name
+    if remote_out is not None:
+        _publish_staged(out_dir, remote_out, ("aoi.geojson",))
     if args.download:
         n = download_missing(plan, cfg, args.profile)
         log.info("requested %d tile-month composite(s)", n)
@@ -164,6 +187,9 @@ def run_mosaic(args: argparse.Namespace, cfg: Config | None = None) -> int:
             log.error("%d-%02d failed: %s", m["year"], m["month"], e)
             failed += 1
             continue
+        finally:
+            if remote_out is not None:
+                _publish_staged(out_dir, remote_out, (f"{name}_{m['year']}{m['month']:02d}",))
         print(res.image)
     return 1 if failed else 0
 

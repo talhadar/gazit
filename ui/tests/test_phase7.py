@@ -135,6 +135,10 @@ def test_credential_check_ok_and_error_without_leaking(api):
 
 def test_real_check_reports_missing_credentials_without_secrets(tmp_path, monkeypatch, creds_file):
     monkeypatch.setenv("CDSE_CREDENTIALS_FILE", str(tmp_path / "absent"))
+    monkeypatch.delenv("CDSE_S3_ACCESS_KEY", raising=False)     # a developer's .env must not leak into this test
+    monkeypatch.delenv("CDSE_S3_SECRET_KEY", raising=False)
+    monkeypatch.delenv("CDSE_PROFILE", raising=False)
+    monkeypatch.chdir(tmp_path)
     res = access.check_credentials("work")
     assert res["ok"] is False and "work" in res["message"]
     res = access.check_credentials(None)

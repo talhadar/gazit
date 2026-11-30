@@ -65,7 +65,7 @@ def test_confirmation_uses_the_endpoint_count(api, monkeypatch):
 def test_job_without_mode_loads_and_lists_as_range(tmp_path):
     store = JobStore(tmp_path / "jobs")
     job = new_job(store)
-    path = store.folder(job["id"]) / "job.json"
+    path = store.folder((job["id"])).local_path() / "job.json"
     data = json.loads(path.read_text())
     data.pop("months_mode")
     path.write_text(json.dumps(data))
@@ -77,7 +77,7 @@ def test_resume_of_endpoint_job_reruns_only_the_failed_month(tmp_path):
     store = JobStore(tmp_path / "jobs")
     plan = make_plan(months=((2023, 6), (2025, 6)))
     plan["months_mode"] = "endpoints"
-    fake = Fake(store.root, fail_composite={("36RVV", 2025, 6)})
+    fake = Fake(store.local_root, fail_composite={("36RVV", 2025, 6)})
     fake.deleted = []
     runner = JobRunner(store, executor=fake, composite_exists=fake.exists, composite_delete=fake.delete)
     job = runner.run_job(new_job(store, plan=plan)["id"])

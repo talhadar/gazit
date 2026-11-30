@@ -13,7 +13,7 @@ from ui.tests.test_phase7 import api as jobs_api, body, creds_file, runs, wait_i
 
 
 def settings_file(api):
-    return api.svc.get().store.root.parent / "ui_settings.json"
+    return api.svc.get().store.local_root.parent / "ui_settings.json"
 
 
 def test_settings_roundtrip_and_clear(tmp_path):
@@ -42,7 +42,7 @@ def test_unwritable_settings_location_does_not_raise(tmp_path):
 def test_first_use_returns_default_location_and_no_preference(jobs_api):
     s = jobs_api.get("/api/settings").json()
     assert s["last_output_parent"] is None
-    assert s["default_output_parent"] == str(jobs_api.svc.get().store.root.resolve())
+    assert s["default_output_parent"] == str(jobs_api.svc.get().store.local_root.resolve())
 
 
 def test_custom_folder_is_remembered_and_default_clears_it(jobs_api, tmp_path):
@@ -59,7 +59,7 @@ def test_default_location_submitted_as_typed_is_a_default_job(jobs_api, tmp_path
     jobs_api.post("/api/jobs", json=body(profile="work", output_dir=str(tmp_path / "client")))
     default = jobs_api.get("/api/settings").json()["default_output_parent"]
     j = jobs_api.post("/api/jobs", json=body(profile="work", output_dir=default)).json()
-    assert j["output_dir"] == str(jobs_api.svc.get().store.folder(j["id"]).resolve())
+    assert j["output_dir"] == str(jobs_api.svc.get().store.folder((j["id"])).local_path().resolve())
     assert jobs_api.get("/api/settings").json()["last_output_parent"] is None
     wait_idle(jobs_api)
 

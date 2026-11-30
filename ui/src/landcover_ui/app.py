@@ -222,21 +222,40 @@ def create_app(services: Services | None = None) -> FastAPI:
         job.pop("plan", None)
         job["queue_position"] = queue.position(job["id"])
         out = queue.store.results_dir(job)
-        job["output_dir"] = str(out)
-        job["output_exists"] = out.is_dir()
+        job["output_dir"] = queue.store.location_str(out)
+        lp = out.local_path()
+        job["output_exists"] = lp.is_dir() if lp is not None else bool(out.list().objects)
         return job
 
+    def _results_path(job: dict) -> Path:
+        """A job's results folder on disk. Raster endpoints read local files; S3 results arrive with their own work."""
+        lp = svc.get().store.results_dir(job).local_path()
+        if lp is None:
+            raise HTTPException(501, "this job's results are on S3; viewing them is not supported yet")
+        return lp
+
     def _settings_path() -> Path:
-        return svc.get().store.root.parent / "ui_settings.json"
+        """Beside the jobs folder when it is local, else in the local cache area."""
+        lr = svc.get().store.local_root
+        if lr is not None:
+            return lr.parent / "ui_settings.json"
+        from landcover.paths import storage
+        return storage().resolved_cache_root / "ui_settings.json"
+
+    def _default_location() -> str:
+        """Where results go by default: the jobs location (a path when local, else its s3:// URI)."""
+        return svc.get().store.location_str(svc.get().store.root)
 
     def _default_parent() -> Path:
-        return svc.get().store.root.resolve()
+        """The local data folder offered as a shortcut in the folder browser."""
+        lr = svc.get().store.local_root
+        return lr.resolve() if lr is not None else Path.home()
 
     @app.get("/api/settings")
     def get_settings():
         """The last custom results folder (or null) and the default location the form shows."""
         return {"last_output_parent": settings.read_last_output_parent(_settings_path()),
-                "default_output_parent": str(_default_parent())}
+                "default_output_parent": _default_location()}
 
     # ------------------------------------------------------------------ folder browser (local clients only)
     def _local_only(request: Request) -> None:
@@ -308,7 +327,9 @@ def create_app(services: Services | None = None) -> FastAPI:
         if out_raw is not None and not isinstance(out_raw, str):
             raise HTTPException(422, "output_dir must be a folder path")
         out_parent = (out_raw or "").strip() or None
-        if out_parent and Path(out_parent).is_absolute() and Path(out_parent).resolve() == _default_parent():
+        if out_parent and (out_parent.rstrip("/") == _default_location().rstrip("/") or
+                           (not out_parent.startswith("s3://") and Path(out_parent).is_absolute()
+                            and str(Path(out_parent).resolve()) == _default_location())):
             out_parent = None           # the displayed default location, submitted as typed: same as leaving it out
         try:
             job = s.queue.submit(aoi.geojson(), plan, name=plan["name"] or "area", config=pipeline_config(),
@@ -316,8 +337,13 @@ def create_app(services: Services | None = None) -> FastAPI:
                                  output_parent=out_parent)
         except JobError as e:
             raise HTTPException(422, str(e))
-        settings.write_last_output_parent(_settings_path(), str(Path(out_parent).resolve()) if out_parent else None)
+        settings.write_last_output_parent(_settings_path(), _remembered(out_parent))
         return _job_view(job, s.queue)
+
+    def _remembered(out_parent: str | None) -> str | None:
+        if not out_parent:
+            return None
+        return out_parent if out_parent.startswith("s3://") else str(Path(out_parent).resolve())
 
     @app.get("/api/jobs")
     def jobs():
@@ -345,7 +371,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         """Open the job's stored results folder in the OS file manager. Takes no path from the client."""
         _local_only(request)
         s = svc.get()
-        out = s.store.results_dir(_job_or_404(job_id))
+        out = _results_path(_job_or_404(job_id))
         if not out.is_dir():
             raise HTTPException(404, "folder not found")
         try:
@@ -386,7 +412,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         """Everything the viewer needs for a job: its finished months with bounds, and the legend."""
         s = svc.get()
         job = _job_or_404(job_id)
-        folder = s.store.results_dir(job)
+        folder = _results_path(job)
         months, first_class = [], None
         for m in job.get("months", []):
             files = render.month_files(folder, m)
@@ -417,7 +443,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         month = _month_or_404(job, ym)
         try:
             hidden = render.parse_hidden(hide)
-            files = render.month_files(s.store.results_dir(job), month)
+            files = render.month_files(_results_path(job), month)
             if kind not in render.KINDS or kind not in files:
                 raise HTTPException(404, f"no {kind} output for {ym}")
             png = render.render_png(files[kind], kind, hidden)
@@ -441,7 +467,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         s = svc.get()
         job = _job_or_404(job_id)
         month = _month_or_404(job, ym)
-        files = render.month_files(s.store.results_dir(job), month)
+        files = render.month_files(_results_path(job), month)
         if "class" not in files:
             raise HTTPException(404, f"no class map for {ym}")
         return _stats(files["class"])
@@ -459,7 +485,8 @@ def create_app(services: Services | None = None) -> FastAPI:
 
     def _output_roots() -> list[Path]:
         """The results folder recorded in every job: extra roots the picker may open files from."""
-        return [Path(j["output_dir"]) for j in svc.get().store.list() if j.get("output_dir")]
+        return [Path(j["output_dir"]) for j in svc.get().store.list()
+                if j.get("output_dir") and not j["output_dir"].startswith("s3://")]
 
     def _job_label(src: Path) -> str:
         """The folder a class map sits in, relative to the data or runs folder it was found under."""
@@ -489,7 +516,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         s = svc.get()
         job = _job_or_404(job_id)
         month = _month_or_404(job, ym)
-        files = render.month_files(s.store.results_dir(job), month)
+        files = render.month_files(_results_path(job), month)
         if not files:
             raise HTTPException(404, f"no output for {ym}")
         model = job.get("model") or {}
@@ -519,6 +546,8 @@ def create_app(services: Services | None = None) -> FastAPI:
             return None
         for j in svc.get().store.list():
             out = j.get("output_dir")
+            if out and out.startswith("s3://"):
+                continue
             try:
                 if out and cls.is_relative_to(Path(out).resolve()):
                     return j
@@ -604,7 +633,7 @@ def create_app(services: Services | None = None) -> FastAPI:
             s = svc.get()
             job = _job_or_404(job_id)
             month = _month_or_404(job, ym)
-            files = render.month_files(s.store.results_dir(job), month)
+            files = render.month_files(_results_path(job), month)
             if "class" not in files:
                 raise HTTPException(404, f"no class map for {ym}")
             model = job.get("model") or {}

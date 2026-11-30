@@ -37,7 +37,7 @@ def test_missing_parent_is_rejected_and_nothing_is_created(tmp_path):
 
 def test_folder_whose_parent_exists_is_created(tmp_path):
     p = validate_output_parent(str(tmp_path / "client_a"))
-    assert p.is_dir() and p == (tmp_path / "client_a").resolve()
+    assert p.local_path().is_dir() and p.local_path() == (tmp_path / "client_a").resolve()
 
 
 @pytest.mark.skipif(sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
@@ -63,14 +63,14 @@ def test_a_file_is_not_a_folder(tmp_path):
 def test_failed_validation_creates_no_job_folder(store, tmp_path):
     with pytest.raises(JobError):
         new_job(store, output_parent="relative/path")
-    assert list(store.root.iterdir()) == []
+    assert list(store.local_root.iterdir()) == []
 
 
 # ---------------------------------------------------------------- store and runner
 def test_default_job_results_dir_is_its_own_folder(store):
     job = new_job(store)
-    assert job["output_dir"] == str(store.folder(job["id"]).resolve())
-    assert store.results_dir(job) == store.folder(job["id"]).resolve()
+    assert job["output_dir"] == str(store.folder((job["id"])).local_path().resolve())
+    assert store.results_dir(job).local_path() == store.folder((job["id"])).local_path().resolve()
 
 
 def test_custom_job_gets_subfolder_with_aoi_copy_and_keeps_records_home(store, tmp_path):
@@ -78,16 +78,16 @@ def test_custom_job_gets_subfolder_with_aoi_copy_and_keeps_records_home(store, t
     parent.mkdir()
     job = new_job(store, output_parent=str(parent))
     out = parent.resolve() / job["id"]
-    assert job["output_dir"] == str(out) and store.results_dir(job) == out
+    assert job["output_dir"] == str(out) and store.results_dir(job).local_path() == out
     assert json.loads((out / "aoi.geojson").read_text()) == AOI
-    home = store.folder(job["id"])
+    home = store.folder((job["id"])).local_path()
     assert (home / "job.json").exists() and (home / "job.log").exists() and (home / "aoi.geojson").exists()
 
 
 def test_runner_passes_results_folder_and_writes_outputs_there(store, tmp_path):
     parent = tmp_path / "elsewhere"
     parent.mkdir()
-    fake = Fake(store.root)
+    fake = Fake(store.local_root)
     runner = JobRunner(store, executor=fake, composite_exists=fake.exists)
     job = new_job(store, output_parent=str(parent))
     done = runner.run_job(job["id"])
@@ -95,21 +95,21 @@ def test_runner_passes_results_folder_and_writes_outputs_there(store, tmp_path):
     assert done["status"] == "done"
     assert set(fake.out_dirs) == {str(out)}
     assert (out / "field_202401_class.tif").exists() and (out / "field_202401.stats.json").exists()
-    home = store.folder(job["id"])
+    home = store.folder((job["id"])).local_path()
     assert not list(home.glob("*.tif")) and not list(home.glob("*.stats.json"))
     assert done["months"][0]["stats"]["pct_clean"] == 98.0
 
 
 def test_legacy_job_without_output_dir_uses_its_own_folder(store):
-    fake = Fake(store.root)
+    fake = Fake(store.local_root)
     runner = JobRunner(store, executor=fake, composite_exists=fake.exists)
     job = new_job(store)
     del job["output_dir"]
     store.save(job)
     runner.run_job(job["id"])
-    assert store.results_dir(store.load(job["id"])) == store.folder(job["id"])
-    assert set(fake.out_dirs) == {str(store.folder(job["id"]))}
-    assert (store.folder(job["id"]) / "field_202401_class.tif").exists()
+    assert store.results_dir(store.load(job["id"])).local_path() == store.folder((job["id"])).local_path()
+    assert set(fake.out_dirs) == {str(store.folder((job["id"])).local_path())}
+    assert (store.folder((job["id"])).local_path() / "field_202401_class.tif").exists()
 
 
 # ---------------------------------------------------------------- routes read the results folder
@@ -132,7 +132,7 @@ def make_job(api, custom: bool, legacy=False):
                        options={"refine": False}, output_parent=str(parent) if custom else None)
     if legacy:
         j.pop("output_dir")
-    out = s.store.results_dir(j)
+    out = s.store.results_dir(j).local_path()
     for m in j["months"]:
         stem = f"field_{m['year']}{m['month']:02d}"
         write_class(out / f"{stem}_class.tif")
@@ -167,7 +167,7 @@ def test_viewer_render_stats_inspect_compare_work_for_any_results_folder(api, cu
 def test_custom_folder_render_cache_not_in_job_folder(api):
     j, out = make_job(api, True)
     api.get(f"/api/jobs/{j['id']}/render/202103/class.png")
-    home = api.svc.get().store.folder(j["id"])
+    home = api.svc.get().store.folder((j["id"])).local_path()
     assert not list(home.rglob("*.png")) and not list(home.glob("*.tif"))
 
 
@@ -191,10 +191,10 @@ def test_create_with_folder_writes_results_there_and_empty_means_default(jobs_ap
     out = dest.resolve() / job["id"]
     assert job["output_dir"] == str(out)
     assert (out / "aoi.geojson").exists() and list(out.glob("*_class.tif"))
-    home = jobs_api.svc.get().store.folder(job["id"])
+    home = jobs_api.svc.get().store.folder((job["id"])).local_path()
     assert (home / "job.json").exists() and not list(home.glob("*.tif"))
     d = jobs_api.post("/api/jobs", json=body(profile="work", output_dir="")).json()
-    assert d["output_dir"] == str(jobs_api.svc.get().store.folder(d["id"]).resolve())
+    assert d["output_dir"] == str(jobs_api.svc.get().store.folder((d["id"])).local_path().resolve())
 
 
 # ---------------------------------------------------------------- phase 2: picker sees job results folders
@@ -243,7 +243,7 @@ def test_paths_outside_every_allowed_root_are_still_refused(api, tmp_path):
 def _vanishing_runner(store, parent, vanish_after_month):
     """Fake executor that deletes the results folder after the given mosaic has run."""
     import shutil
-    fake = Fake(store.root)
+    fake = Fake(store.local_root)
     inner = fake.__call__
 
     def ex(argv, log_path, cancel):

@@ -6,6 +6,11 @@ A job lives in its own folder under the jobs root::
                     job.json      dates, month plan, tiles, projection, model, options, per-month status
                     job.log       runner messages plus the streamed output of every step
 
+``<root>`` is the ``jobs`` storage kind (local or S3). Results go to a separate *results location* (a local
+folder or an S3 prefix, default: the job's own folder); ``output_dir`` in the record is that location as a
+path (local) or ``s3://`` URI. On S3 the log is appended to a local scratch file and uploaded periodically and
+at job end.
+
 Per month the runner runs, as subprocesses of the ``landcover`` CLI: ``composite`` for every tile whose
 composite is not cached, then ``mosaic --classify`` (buffered mosaic, predict classes only, mask and crop).
 Nothing from the pipeline is imported, so the runner works the same on Windows and in tests with fake steps.
@@ -32,6 +37,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from landcover.storage import STORAGE_ENV, Ref
+
 log = logging.getLogger("landcover_ui.jobs")
 
 ATTENTION_BAD_PCT = 20.0           # same threshold as the pipeline's composite report
@@ -43,12 +50,35 @@ IN_FLIGHT_MONTH = ("downloading", "ready", "classifying", "running")  # reset to
 Executor = Callable[..., int]
 
 
-def default_jobs_root() -> Path:
-    from landcover.paths import local_dir
-    root = local_dir("jobs")
-    if root is None:
-        raise RuntimeError("the jobs location is not on local storage (S3 jobs arrive with the UI storage work)")
-    return root
+LOG_SYNC_SECONDS = 5.0     # how often a running job's log is uploaded when jobs live on S3
+
+
+def default_jobs_root() -> Ref:
+    from landcover.paths import jobs_dir
+    return jobs_dir()
+
+
+def child_env() -> dict:
+    """Environment for pipeline subprocesses: ours, plus the active storage config (absolute path), so a
+    job writes where the UI reads. Artifact-bucket credentials ride along in the inherited environment."""
+    from landcover.paths import storage
+    storage()                                   # loads .env into os.environ when the config came from there
+    env = dict(os.environ, PYTHONUNBUFFERED="1")
+    cfg = env.get(STORAGE_ENV)
+    if cfg:
+        env[STORAGE_ENV] = str(Path(cfg).expanduser().resolve())
+    return env
+
+
+def location_arg(ref: Ref) -> str:
+    """A ref as a CLI argument: the plain path when local, else its URI."""
+    p = ref.local_path()
+    return str(p) if p is not None else ref.uri
+
+
+def _results_ref(raw: str) -> Ref:
+    from landcover.paths import location
+    return location(raw)
 
 
 def _now() -> str:
@@ -71,7 +101,7 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 def subprocess_executor(argv: list, log_path: Path, cancel: threading.Event, prefix: str | None = None) -> int:
     """Run ``argv``, streaming stdout+stderr into the log (each line after ``prefix``); kill the process tree on cancel."""
     pre = f"{prefix} ".encode() if prefix else b""
-    env = dict(os.environ, PYTHONUNBUFFERED="1")
+    env = child_env()
     kwargs = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32"
               else {"start_new_session": True})
     with open(log_path, "ab", buffering=0) as fh:
@@ -96,14 +126,41 @@ class JobError(RuntimeError):
     pass
 
 
-def validate_output_parent(raw: str) -> Path:
-    """The chosen results parent folder, resolved and proven writable; created when only its parent exists.
+def _is_s3(raw: str) -> bool:
+    return raw.startswith("s3://")
 
-    Raises ``JobError`` with a message for the user on any problem. Nothing is left behind on failure.
+
+def _probe(folder: Ref) -> None:
+    """Write and delete a small object under ``folder``; raises on any failure."""
+    probe = folder / f".write-test-{os.getpid()}-{threading.get_ident()}"
+    with probe.write() as p:
+        p.write_bytes(b"")
+    probe.delete()
+
+
+def _problem_text(e: Exception) -> str:
+    return getattr(e, "strerror", None) or str(e) or type(e).__name__
+
+
+def validate_output_parent(raw: str) -> Ref:
+    """The chosen results parent (a local folder or an ``s3://`` prefix), proven writable by a probe write+delete.
+
+    A local folder is created when only its parent exists. Raises ``JobError`` with a message for the user on
+    any problem. Nothing is left behind on failure.
     """
     raw = (raw or "").strip()
     if not raw:
         raise JobError("results folder is empty")
+    if _is_s3(raw):
+        try:
+            ref = _results_ref(raw)
+        except (ValueError, NotImplementedError) as e:
+            raise JobError(f"invalid results location {raw}: {e}")
+        try:
+            _probe(ref)
+        except Exception as e:
+            raise JobError(f"cannot write to the results location {raw}: {_problem_text(e)}")
+        return ref
     p = Path(raw)
     if not p.is_absolute():
         raise JobError(f"results folder must be an absolute path: {raw}")
@@ -119,10 +176,9 @@ def validate_output_parent(raw: str) -> Path:
             raise JobError(f"cannot create the results folder {p}: {e.strerror or e}")
     elif not p.is_dir():
         raise JobError(f"results folder is not a folder: {p}")
+    ref = _results_ref(str(p))
     try:
-        probe = p / f".write-test-{os.getpid()}-{threading.get_ident()}"
-        probe.write_bytes(b"")
-        probe.unlink()
+        _probe(ref)
     except OSError as e:
         if created:
             try:
@@ -130,93 +186,119 @@ def validate_output_parent(raw: str) -> Path:
             except OSError:
                 pass
         raise JobError(f"cannot write to the results folder {p}: {e.strerror or e}")
-    return p
+    return ref
 
 
-def results_dir_problem(folder: Path) -> str | None:
+def results_dir_problem(folder: Ref) -> str | None:
     """Why ``folder`` can't take results right now (missing, not a folder, not writable), or None if it can."""
+    lp = folder.local_path()
     try:
-        if not folder.is_dir():
+        if lp is not None and not lp.is_dir():
             return "folder not found"
-        probe = folder / f".write-test-{os.getpid()}-{threading.get_ident()}"
-        probe.write_bytes(b"")
-        probe.unlink()
-    except OSError as e:
-        return e.strerror or str(e)
+        _probe(folder)
+    except Exception as e:
+        return _problem_text(e)
     return None
 
 
+def _taken(ref: Ref) -> bool:
+    """Whether anything already lives at ``ref`` (a folder, or any object under the prefix)."""
+    lp = ref.local_path()
+    return lp.exists() if lp is not None else bool(ref.list().objects)
+
+
 class JobStore:
-    """Reads and writes job folders. All writes of job.json are atomic and serialised."""
+    """Reads and writes job folders under the ``jobs`` kind. All writes of job.json are atomic and serialised."""
 
-    def __init__(self, root: Path | None = None):
-        self.root = Path(root) if root else default_jobs_root()
-        self.root.mkdir(parents=True, exist_ok=True)
+    def __init__(self, root: "Ref | Path | str | None" = None):
+        if root is None:
+            self.root = default_jobs_root()
+        elif isinstance(root, Ref):
+            self.root = root
+        else:
+            self.root = _results_ref(str(Path(root).resolve()))
         self._lock = threading.RLock()
+        lp = self.root.local_path()
+        if lp is not None:
+            lp.mkdir(parents=True, exist_ok=True)
 
-    def folder(self, job_id: str) -> Path:
+    @property
+    def local_root(self) -> Path | None:
+        """The jobs folder on disk, or None when jobs live on S3."""
+        return self.root.local_path()
+
+    def folder(self, job_id: str) -> Ref:
         if not re.fullmatch(r"[A-Za-z0-9._-]+", job_id) or job_id.startswith("."):
             raise JobError(f"invalid job id {job_id!r}")
         return self.root / job_id
 
-    def results_dir(self, job: dict) -> Path:
+    def results_dir(self, job: dict) -> Ref:
         """Where a job's per-month outputs live: its ``output_dir``, or its own folder for older jobs."""
         out = job.get("output_dir")
-        return Path(out) if out else self.folder(job["id"])
+        return _results_ref(out) if out else self.folder(job["id"])
+
+    @staticmethod
+    def location_str(ref: Ref) -> str:
+        """How a results location is recorded: an absolute path when local, else its ``s3://`` URI."""
+        p = ref.local_path()
+        return str(p.resolve()) if p is not None else ref.uri
 
     def create(self, aoi: dict, plan: dict, *, name: str, config: Path, model: dict | None = None,
                profile: str | None = None, options: dict | None = None,
-               output_parent: str | Path | None = None) -> dict:
+               output_parent: "str | Path | None" = None) -> dict:
         """New queued job. ``aoi`` is the normalised GeoJSON, ``plan`` the plan dict (tiles, months, ...).
 
-        ``output_parent`` is the folder chosen for the results; they go to ``<output_parent>/<job id>``.
-        Without it the results stay in the job's own folder.
+        ``output_parent`` is the location chosen for the results (a local folder or ``s3://`` prefix); they go to
+        ``<output_parent>/<job id>``. Without it the results stay in the job's own folder.
         """
         with self._lock:
             parent = validate_output_parent(str(output_parent)) if output_parent else None
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             job_id, n = f"{name}_{stamp}", 1
-            while self.folder(job_id).exists() or (parent and (parent / job_id).exists()):
+            while _taken(self.folder(job_id)) or (parent is not None and _taken(parent / job_id)):
                 n += 1
                 job_id = f"{name}_{stamp}-{n}"
             folder = self.folder(job_id)
-            out = parent / job_id if parent else folder.resolve()
-            try:
-                out.mkdir(parents=True, exist_ok=True)
-            except OSError as e:
-                raise JobError(f"cannot create the results folder {out}: {e.strerror or e}")
-            folder.mkdir(parents=True, exist_ok=True)
+            out = parent / job_id if parent is not None else folder
+            lp = out.local_path()
+            if lp is not None:
+                try:
+                    lp.mkdir(parents=True, exist_ok=True)
+                except OSError as e:
+                    raise JobError(f"cannot create the results folder {lp}: {e.strerror or e}")
             aoi_text = json.dumps(aoi)
-            (folder / "aoi.geojson").write_text(aoi_text, encoding="utf-8")
-            if out != folder.resolve():
-                (out / "aoi.geojson").write_text(aoi_text, encoding="utf-8")
+            try:
+                (folder / "aoi.geojson").write_text(aoi_text)
+                if out != folder:
+                    (out / "aoi.geojson").write_text(aoi_text)
+            except OSError as e:
+                raise JobError(f"cannot write to the results location {out.uri}: {_problem_text(e)}")
             months = [{"year": m["year"], "month": m["month"],
                        "status": "skipped" if m.get("future") else "waiting",
                        "reason": "month is in the future" if m.get("future") else None,
                        "future": bool(m.get("future")), "attention": False,
                        "tiles": {}, "stats": None, "outputs": {}} for m in plan["months"]]
             job = {"id": job_id, "name": name, "status": "queued", "created": _now(), "started": None,
-                   "finished": None, "output_dir": str(out), "config": str(config), "profile": profile, "model": model,
-                   "options": options or {},
+                   "finished": None, "output_dir": self.location_str(out), "config": str(config), "profile": profile,
+                   "model": model, "options": options or {},
                    "date_from": plan.get("date_from"), "date_to": plan.get("date_to"),
                    "months_mode": plan.get("months_mode") or "range",
                    "projection": plan["projection"],
                    "tiles": [t["tile"] for t in plan["tiles"]["selected"]],
                    "plan": plan, "months": months, "summary": None}
             self.save(job)
-            (folder / "job.log").touch()
+            self.log_path(job_id).touch()
+            self.sync_log(job_id)
             return job
 
     def save(self, job: dict) -> None:
         with self._lock:
-            path = self.folder(job["id"]) / "job.json"
-            tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(job, indent=1), encoding="utf-8")
+            ref = self.folder(job["id"]) / "job.json"
             # On Windows os.replace raises "Access is denied" while another handle (the UI polling
             # job.json, antivirus, the indexer) has the target open: retry briefly.
             for attempt in range(40):
                 try:
-                    os.replace(tmp, path)
+                    ref.write_json(job, indent=1)
                     return
                 except PermissionError:
                     if attempt == 39:
@@ -224,35 +306,76 @@ class JobStore:
                     time.sleep(0.05)
 
     def load(self, job_id: str) -> dict:
-        path = self.folder(job_id) / "job.json"
+        ref = self.folder(job_id) / "job.json"
         with self._lock:
-            if not path.exists():
+            try:
+                job = ref.read_json()
+            except FileNotFoundError:
                 raise JobError(f"no such job {job_id!r}")
-            job = json.loads(path.read_text(encoding="utf-8"))
         job.setdefault("months_mode", "range")      # jobs from before the mode existed
         return job
 
     def list(self) -> list[dict]:
-        """All jobs, newest first, without the bulky plan."""
+        """All jobs under the jobs location, newest first, without the bulky plan."""
         out = []
-        for p in self.root.glob("*/job.json"):
+        for pre in self.root.list(delimiter=True).prefixes:
             try:
-                j = json.loads(p.read_text(encoding="utf-8"))
+                j = (pre / "job.json").read_json()
             except (OSError, ValueError):
+                continue
+            if not isinstance(j, dict) or "created" not in j or "id" not in j:
                 continue
             j.pop("plan", None)
             j.setdefault("months_mode", "range")
             out.append(j)
         return sorted(out, key=lambda j: (j["created"], j["id"]), reverse=True)
 
+    # -- log: appended locally, uploaded when the jobs location is remote ------------------------------
     def log_path(self, job_id: str) -> Path:
-        return self.folder(job_id) / "job.log"
+        """The local file the log is appended to: the real ``job.log`` on local storage, else a scratch copy."""
+        ref = self.folder(job_id) / "job.log"
+        lp = ref.local_path()
+        if lp is not None:
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            return lp
+        from landcover.paths import storage
+        with self._lock:
+            d = storage().resolved_cache_root / "job-logs" / job_id
+            d.mkdir(parents=True, exist_ok=True)
+            f = d / "job.log"
+            if not f.exists():                        # resumed on this machine: continue the uploaded log
+                try:
+                    f.write_text(ref.read_text(), encoding="utf-8")
+                except OSError:
+                    pass
+        return f
+
+    def _remote_log(self, job_id: str) -> bool:
+        return (self.folder(job_id) / "job.log").local_path() is None
+
+    def sync_log(self, job_id: str) -> None:
+        """Upload the local log copy when jobs live on S3 (no-op locally). Never raises: a missed upload is retried."""
+        if not self._remote_log(job_id):
+            return
+        src = self.log_path(job_id)
+        try:
+            if src.exists():
+                with (self.folder(job_id) / "job.log").write() as p:
+                    p.write_bytes(src.read_bytes())
+        except Exception as e:
+            log.warning("could not upload the log of %s: %s", job_id, e)
 
     def read_log(self, job_id: str, offset: int = 0) -> tuple[str, int]:
         """(text from byte ``offset``, new offset) so a client can poll for the tail."""
         p = self.log_path(job_id)
         if not p.exists():
-            return "", 0
+            if not self._remote_log(job_id):
+                return "", 0
+            try:                                     # another machine's job: read the uploaded copy
+                data = (self.folder(job_id) / "job.log").read_text().encode()
+            except OSError:
+                return "", 0
+            return data[offset:].decode("utf-8", "replace"), len(data)
         with open(p, "rb") as fh:
             fh.seek(offset)
             data = fh.read()
@@ -277,6 +400,7 @@ class JobStore:
                         m["reason"] = "interrupted"
                 self.save(job)
                 self.append_log(job["id"], "server restarted: job marked interrupted")
+                self.sync_log(job["id"])
                 changed.append(job["id"])
         return changed
 
@@ -286,7 +410,7 @@ def _default_composite_exists(tile: str, year: int, month: int) -> bool:
     return composite_path(tile, year, month).exists()
 
 
-def _default_composite_delete(tiles: list[str], year: int, month: int) -> list[tuple[Path, int]]:
+def _default_composite_delete(tiles: list[str], year: int, month: int) -> list[tuple[Ref, int]]:
     from landcover.composite_io import delete_month_composites
     return delete_month_composites(tiles, year, month)
 
@@ -349,8 +473,9 @@ class JobRunner:
     def mosaic_argv(self, job: dict, year: int, month: int) -> list:
         folder = self.store.folder(job["id"])
         ym = f"{year}-{month:02d}"
-        argv = self._cli("mosaic", "--config", job["config"], "--area", folder / "aoi.geojson", "--from", ym,
-                         "--to", ym, "--name", job["name"], "--out-dir", self.store.results_dir(job))
+        argv = self._cli("mosaic", "--config", job["config"], "--area", location_arg(folder / "aoi.geojson"),
+                         "--from", ym, "--to", ym, "--name", job["name"],
+                         "--out-dir", location_arg(self.store.results_dir(job)))
         model = job.get("model")
         if model:
             argv += ["--classify", "--model-run", model["run"], "--model-config", model["config"]]
@@ -426,7 +551,7 @@ class JobRunner:
         folder = self.store.results_dir(job)
         stats_path = folder / f"{stem}.stats.json"
         if stats_path.exists():
-            st = json.loads(stats_path.read_text(encoding="utf-8"))
+            st = stats_path.read_json()
             with self._lock:
                 m["stats"] = {k: st[k] for k in ("pct_clean", "pct_fallback", "pct_nodata", "pixels_in_polygon")
                               if k in st}
@@ -463,7 +588,7 @@ class JobRunner:
                 if self.cancel_event.is_set():
                     break
                 if results_dir_problem(self.store.results_dir(job)):
-                    self._set(job, m, "failed", f"output folder unavailable: {self.store.results_dir(job)}")
+                    self._set(job, m, "failed", f"output folder unavailable: {self.store.location_str(self.store.results_dir(job))}")
                     self._finish(job, m)
                     continue
                 started = threading.Event()
@@ -496,7 +621,7 @@ class JobRunner:
                 continue
             if results_dir_problem(self.store.results_dir(job)):   # may have vanished while it downloaded
                 started.set()
-                self._set(job, m, "failed", f"output folder unavailable: {self.store.results_dir(job)}")
+                self._set(job, m, "failed", f"output folder unavailable: {self.store.location_str(self.store.results_dir(job))}")
                 self._finish(job, m)
                 continue
             self._set(job, m, "classifying")
@@ -521,6 +646,22 @@ class JobRunner:
             job.update(status="running", started=job["started"] or _now(), finished=None)
             self.store.save(job)
         self.store.append_log(job_id, f"job started: {len(job['months'])} month(s), tiles {', '.join(job['tiles'])}")
+        syncing = threading.Event()
+        syncer = threading.Thread(target=self._sync_log_loop, args=(job_id, syncing), name="job-log-sync", daemon=True)
+        syncer.start()
+        try:
+            return self._run(job_id, job)
+        finally:
+            syncing.set()
+            syncer.join()
+            self.store.sync_log(job_id)       # the final upload, after the closing log line
+
+    def _sync_log_loop(self, job_id: str, stop: threading.Event) -> None:
+        """While a job runs on remote storage, upload its log every few seconds (no-op for local jobs)."""
+        while not stop.wait(LOG_SYNC_SECONDS):
+            self.store.sync_log(job_id)
+
+    def _run(self, job_id: str, job: dict) -> dict:
         handoff: queue.Queue = queue.Queue()
         producer = threading.Thread(target=self._produce, args=(job, handoff), name="job-download", daemon=True)
         producer.start()
@@ -593,6 +734,7 @@ class JobQueue:
         job["status"] = "queued"
         self.store.save(job)
         self.store.append_log(job_id, "resume requested")
+        self.store.sync_log(job_id)
         self._enqueue(job_id)
         return job
 
@@ -608,6 +750,7 @@ class JobQueue:
             job["status"] = "cancelled"
             self.store.save(job)
             self.store.append_log(job_id, "cancelled while queued")
+            self.store.sync_log(job_id)
             return job
         raise JobError(f"job {job_id} is {job['status']}; nothing to cancel")
 
