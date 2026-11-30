@@ -43,6 +43,19 @@ def local_dir(kind: str) -> Path | None:
     return artifact(kind).local_path()
 
 
+LAND_MASK_NAME = "land.parquet"
+
+
+def land_mask_path() -> Ref:
+    """The land mask (parquet of land polygons), under the ``land`` kind."""
+    return artifact("land", LAND_MASK_NAME)
+
+
+def land_mask_extent_path() -> Ref:
+    """The sidecar JSON holding the mask's covered bounding box."""
+    return land_mask_path().with_suffix(".json")
+
+
 def scene_table_path(tile: str, year: int) -> Ref:
     return artifact("scenes", f"{tile}_{year}.json")
 

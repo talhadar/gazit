@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from landcover_ui import app as app_mod  # noqa: E402
 from landcover_ui import places  # noqa: E402
 
-from landcover.paths import storage  # noqa: E402
+from landcover.paths import land_mask_extent_path, land_mask_path, storage  # noqa: E402
 
 
 def places_dir():
@@ -300,18 +300,17 @@ def test_geocoder_calls_give_up_after_about_ten_seconds():
     assert places.TIMEOUT_S <= 10
 
 
-def _write_mask(path, land_boxes, cover=(30.0, 10.0, 40.0, 40.0)):
-    """A tiny land mask in the format scripts/build_land_mask.py writes."""
-    import json as _json
+def _write_mask(land_boxes, cover=(30.0, 10.0, 40.0, 40.0)):
+    """Publish a tiny land mask, in the format scripts/build_land_mask.py writes, to the ``land`` kind."""
     import duckdb
     from shapely.geometry import box as _box
     con = duckdb.connect()
     con.execute("CREATE TABLE t (wkb BLOB, minx DOUBLE, miny DOUBLE, maxx DOUBLE, maxy DOUBLE)")
     for b in land_boxes:
         con.execute("INSERT INTO t VALUES (?, ?, ?, ?, ?)", [_box(*b).wkb, *b])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    con.execute(f"COPY t TO '{path}' (FORMAT parquet)")
-    path.with_suffix(".json").write_text(_json.dumps({"bbox": list(cover)}), encoding="utf-8")
+    with land_mask_path().write() as staged:
+        con.execute(f"COPY t TO '{staged}' (FORMAT parquet)")
+    land_mask_extent_path().write_json({"bbox": list(cover)})
 
 
 def _area(geom):
@@ -321,19 +320,37 @@ def _area(geom):
 
 def test_clip_to_land_removes_sea(tmp_path, monkeypatch):
     pytest.importorskip("duckdb")
-    mask = tmp_path / "land.parquet"
-    _write_mask(mask, [(34.0, 31.0, 35.0, 32.0)])
-    monkeypatch.setenv("LANDCOVER_LAND_MASK", str(mask))
+    _write_mask([(34.0, 31.0, 35.0, 32.0)])
     sea_and_land = {"type": "Polygon", "coordinates": [[[33.0, 31.2], [34.5, 31.2], [34.5, 31.8], [33.0, 31.8], [33.0, 31.2]]]}
     out = places.clip_to_land(sea_and_land)
     assert _area(out) == pytest.approx(0.5 * 0.6)          # only the 34.0-34.5 land strip is left
 
 
+def test_land_mask_read_back_from_s3(tmp_path, monkeypatch):
+    """The mask lives under the ``land`` kind, so an S3-backed ``land`` clips the same way."""
+    pytest.importorskip("duckdb")
+    boto3 = pytest.importorskip("boto3")
+    import yaml
+    from moto import mock_aws
+    from landcover.storage import KINDS, STORAGE_ENV
+    monkeypatch.setenv("LANDCOVER_S3_ACCESS_KEY", "test")
+    monkeypatch.setenv("LANDCOVER_S3_SECRET_KEY", "test")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    with mock_aws():
+        boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="land-bucket")
+        cfg = {"backends": {"s3": {"type": "s3", "bucket": "land-bucket", "prefix": "p"}, "local": {"type": "local", "root": "local"}},
+               "artifacts": {**{k: "local" for k in KINDS}, "land": "s3"}, "cache_root": "cache"}
+        (tmp_path / "s3.yaml").write_text(yaml.safe_dump(cfg))
+        monkeypatch.setenv(STORAGE_ENV, str(tmp_path / "s3.yaml"))
+        _write_mask([(34.0, 31.0, 35.0, 32.0)])
+        assert land_mask_path().local_path() is None
+        sea_and_land = {"type": "Polygon", "coordinates": [[[33.0, 31.2], [34.5, 31.2], [34.5, 31.8], [33.0, 31.8], [33.0, 31.2]]]}
+        assert _area(places.clip_to_land(sea_and_land)) == pytest.approx(0.5 * 0.6)
+
+
 def test_clip_keeps_outline_when_all_sea_or_outside_coverage(tmp_path, monkeypatch):
     pytest.importorskip("duckdb")
-    mask = tmp_path / "land.parquet"
-    _write_mask(mask, [(34.0, 31.0, 35.0, 32.0)])
-    monkeypatch.setenv("LANDCOVER_LAND_MASK", str(mask))
+    _write_mask([(34.0, 31.0, 35.0, 32.0)])
     sea = {"type": "Polygon", "coordinates": [[[32.0, 31.2], [33.0, 31.2], [33.0, 31.8], [32.0, 31.8], [32.0, 31.2]]]}
     assert places.clip_to_land(sea) == sea
     europe = {"type": "Polygon", "coordinates": [[[5.0, 45.0], [6.0, 45.0], [6.0, 46.0], [5.0, 46.0], [5.0, 45.0]]]}
@@ -347,12 +364,9 @@ def test_clip_keeps_outline_when_all_sea_or_outside_coverage(tmp_path, monkeypat
 
 def test_clip_switch_and_missing_mask(tmp_path, monkeypatch):
     poly = {"type": "Polygon", "coordinates": [[[33.0, 31.2], [34.5, 31.2], [34.5, 31.8], [33.0, 31.8], [33.0, 31.2]]]}
-    monkeypatch.setenv("LANDCOVER_LAND_MASK", str(tmp_path / "nope.parquet"))
     assert places.clip_to_land(poly) == poly
     pytest.importorskip("duckdb")
-    mask = tmp_path / "land.parquet"
-    _write_mask(mask, [(34.0, 31.0, 35.0, 32.0)])
-    monkeypatch.setenv("LANDCOVER_LAND_MASK", str(mask))
+    _write_mask([(34.0, 31.0, 35.0, 32.0)])
     monkeypatch.setenv("LANDCOVER_CLIP_SEA", "0")
     assert places.clip_to_land(poly) == poly
 
@@ -360,9 +374,7 @@ def test_clip_switch_and_missing_mask(tmp_path, monkeypatch):
 @responses.activate
 def test_boundary_is_clipped_and_cached_separately(client, tmp_path, monkeypatch):
     pytest.importorskip("duckdb")
-    mask = tmp_path / "land.parquet"
-    _write_mask(mask, [(35.25, 32.0, 36.0, 33.0)])
-    monkeypatch.setenv("LANDCOVER_LAND_MASK", str(mask))
+    _write_mask([(35.25, 32.0, 36.0, 33.0)])
     responses.get(GEOCODER + "/lookup", json={"type": "FeatureCollection", "features": [
         {"type": "Feature", "properties": {}, "geometry": POLY}]})
     r = client.get("/api/places/boundary/R1473946").json()

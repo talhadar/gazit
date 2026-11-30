@@ -22,7 +22,7 @@ from shapely.geometry import box, mapping, shape
 from shapely.ops import unary_union
 
 from landcover.aoi import load_grid
-from landcover.paths import local_dir, storage
+from landcover.paths import land_mask_extent_path, land_mask_path, storage
 
 DEFAULT_GEOCODER_URL = "https://nominatim.openstreetmap.org"
 USER_AGENT = "landcover-ui/0.1 (place search)"   # generic on purpose: no personal details
@@ -204,29 +204,26 @@ def simplify_geometry(geom: dict, tolerance: float | None = None) -> dict:
     return mapping(out)
 
 
-def land_mask_path() -> Path:
-    """Land polygons built by ``scripts/build_land_mask.py``: ``LANDCOVER_LAND_MASK``, else ``<data>/land/land.parquet``."""
-    env = os.environ.get("LANDCOVER_LAND_MASK")
-    if env:
-        return Path(env)
-    root = local_dir("land")
-    return (root if root is not None else Path("land")) / "land.parquet"
+def _mask_present() -> bool:
+    try:
+        return land_mask_path().exists()
+    except Exception:
+        return False
 
 
 def clip_to_land(geom: dict) -> dict:
     """Cut sea out of an outline using the land mask (OSM land polygons).
 
-    Does nothing when sea clipping is off (``LANDCOVER_CLIP_SEA=0``), when the mask file is absent, or
+    Does nothing when sea clipping is off (``LANDCOVER_CLIP_SEA=0``), when the mask is absent, or
     when no land lies in the outline. Parts of the outline outside the mask's coverage are kept as they are.
     """
     if os.environ.get("LANDCOVER_CLIP_SEA", "1").strip().lower() in ("0", "false", "no", "off"):
         return geom
     mask = land_mask_path()
-    if not mask.is_file():
-        return geom
     try:
-        import duckdb
-        cover = box(*json.loads(mask.with_suffix(".json").read_text(encoding="utf-8"))["bbox"])
+        if not mask.exists():
+            return geom
+        cover = box(*land_mask_extent_path().read_json()["bbox"])
         area = shape(geom)
         if not area.is_valid:
             area = area.buffer(0)
@@ -234,9 +231,11 @@ def clip_to_land(geom: dict) -> dict:
         if inside.is_empty:
             return geom
         minx, miny, maxx, maxy = inside.bounds
-        rows = duckdb.connect().execute(
-            "SELECT wkb FROM read_parquet(?) WHERE maxx >= ? AND minx <= ? AND maxy >= ? AND miny <= ?",
-            [str(mask), minx, maxx, miny, maxy]).fetchall()
+        import duckdb
+        with mask.read() as local:
+            rows = duckdb.connect().execute(
+                "SELECT wkb FROM read_parquet(?) WHERE maxx >= ? AND minx <= ? AND maxy >= ? AND miny <= ?",
+                [str(local), minx, maxx, miny, maxy]).fetchall()
         if not rows:
             return geom
         land = shapely.from_wkb([bytes(r[0]) for r in rows])
@@ -263,7 +262,7 @@ def boundary(osm_ref: str) -> dict:
         return _point_boundary(osm_ref)
     path = cache_dir() / f"{osm_ref}.geojson"
     land_path = cache_dir() / f"{osm_ref}.land.geojson"
-    clipping = os.environ.get("LANDCOVER_CLIP_SEA", "1").strip().lower() not in ("0", "false", "no", "off") and land_mask_path().is_file()
+    clipping = os.environ.get("LANDCOVER_CLIP_SEA", "1").strip().lower() not in ("0", "false", "no", "off") and _mask_present()
     if clipping:
         try:
             cached = json.loads(land_path.read_text(encoding="utf-8"))
