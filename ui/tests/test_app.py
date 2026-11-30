@@ -25,6 +25,16 @@ def test_index_and_vendored_assets(client):
         assert client.get(p).status_code == 200, p
 
 
+def test_window_drop_is_tab_aware(client):
+    """No JS runner here, so pin the wiring: a drop goes to the stats polygon only with the viewer open on the
+    Statistics tab, and to the job area (readFile) everywhere else."""
+    js = client.get("/static/app.js").text
+    drop = js[js.index('window.addEventListener("drop"'):]
+    drop = drop[:drop.index("});")]
+    assert "dropsOnPolygon()" in drop and "loadPolygon(" in drop and "readFile(" in drop
+    assert "viewer.open" in js.split("const dropsOnPolygon")[1].split("\n")[0]
+
+
 def test_grid_served(client):
     r = client.get("/api/grid")
     assert r.status_code == 200

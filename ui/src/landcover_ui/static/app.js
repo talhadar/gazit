@@ -314,6 +314,8 @@
   $("btn-upload").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file-aoi").click(); } });
   let dragDepth = 0;
   const isFileDrag = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+  // a drop is for the stats polygon only with the viewer open on the Statistics tab; elsewhere it sets the job area
+  const dropsOnPolygon = () => viewer.open && !$("view-stats").hidden;
   window.addEventListener("dragenter", (e) => { if (isFileDrag(e)) { dragDepth++; $("dropveil").hidden = false; } });
   window.addEventListener("dragleave", (e) => { if (isFileDrag(e) && --dragDepth <= 0) { dragDepth = 0; $("dropveil").hidden = true; } });
   window.addEventListener("dragover", (e) => { if (isFileDrag(e)) e.preventDefault(); });
@@ -321,7 +323,8 @@
     if (!isFileDrag(e)) return;
     e.preventDefault(); dragDepth = 0; $("dropveil").hidden = true;
     const f = e.dataTransfer.files[0];
-    if (f) await readFile(f);
+    if (!f) return;
+    if (dropsOnPolygon()) await loadPolygon(f); else await readFile(f);
   });
 
   // ------------------------------------------------------------------ name + dates
