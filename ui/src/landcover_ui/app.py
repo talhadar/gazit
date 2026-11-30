@@ -19,6 +19,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from landcover.storage import Ref, read_all
 from landcover.aoi import GRID_PATH, MONTHS_MODES, AoiError, build_plan, parse_aoi
 
 from . import settings
@@ -29,6 +30,7 @@ from . import fsbrowse, s3browse
 from . import pairing
 from . import picker
 from . import places
+from . import rasters
 from . import render
 from .access import CredentialCheck, list_profiles
 from .jobs import JobError, JobQueue, JobRunner, JobStore
@@ -227,12 +229,21 @@ def create_app(services: Services | None = None) -> FastAPI:
         job["output_exists"] = lp.is_dir() if lp is not None else bool(out.list().objects)
         return job
 
-    def _results_path(job: dict) -> Path:
-        """A job's results folder on disk. Raster endpoints read local files; S3 results arrive with their own work."""
-        lp = svc.get().store.results_dir(job).local_path()
-        if lp is None:
-            raise HTTPException(501, "this job's results are on S3; viewing them is not supported yet")
-        return lp
+    def _results_path(job: dict) -> Ref:
+        """A job's results folder, local or on S3."""
+        return svc.get().store.results_dir(job)
+
+    def _ref_str(ref: Ref) -> str:
+        """What the browser sends back to open this file: the path for local files, the URI for S3."""
+        lp = ref.local_path()
+        return str(lp) if lp is not None else ref.uri
+
+    def _version(ref: Ref) -> int:
+        """Cache-busting number for the page's ?v=: changes when the source's identity does."""
+        try:
+            return int(rasters.identity(ref)[:8], 16)
+        except FileNotFoundError:
+            return 0
 
     def _settings_path() -> Path:
         """Beside the jobs folder when it is local, else in the local cache area."""
@@ -448,14 +459,15 @@ def create_app(services: Services | None = None) -> FastAPI:
                 continue
             first_class = first_class or files["class"]
             try:
-                bounds = render.bounds_latlng(files["class"])
+                with files["class"].read() as local:
+                    bounds = render.bounds_latlng(local)
             except Exception as e:      # an unreadable file hides that month rather than the whole viewer
                 log.warning("viewer: %s: %s", files["class"].name, e)
                 continue
             months.append({"year": m["year"], "month": m["month"], "key": f"{m['year']}{m['month']:02d}",
                            "status": m["status"], "attention": bool(m.get("attention")),
                            "reason": m.get("reason"), "stats": m.get("stats"), "has_class": True,
-                           "bounds": bounds, "v": int(files["class"].stat().st_mtime)})
+                           "bounds": bounds, "v": _version(files["class"])})
         model = job.get("model") or {}
         codes = render.refinement_codes(model) if (job.get("options") or {}).get("refine") else {}
         return {"id": job_id, "name": job["name"], "model": model.get("id"),
@@ -481,7 +493,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         return FileResponse(png, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
     # ------------------------------------------------------------------ per-map statistics
-    def _stats(path: Path) -> dict:
+    def _stats(path: Ref) -> dict:
         try:
             res = classmap.cached_count_classes(path)
         except classmap.ClassMapError as e:      # one bad map is a 422 for that request only
@@ -511,16 +523,15 @@ def create_app(services: Services | None = None) -> FastAPI:
     def _names(legend_rows: list[dict]) -> dict[int, str]:
         return {r["code"]: r["name"] for r in legend_rows}
 
-    def _output_roots() -> list[Path]:
-        """The results folder recorded in every job: extra roots the picker may open files from."""
-        return [Path(j["output_dir"]) for j in svc.get().store.list()
-                if j.get("output_dir") and not j["output_dir"].startswith("s3://")]
+    def _output_roots() -> list[str]:
+        """The results folder recorded in every job (a path or s3:// prefix): extra roots the picker may open from."""
+        return [j["output_dir"] for j in svc.get().store.list() if j.get("output_dir")]
 
-    def _job_label(src: Path) -> str:
+    def _job_label(src: Ref) -> str:
         """The folder a class map sits in, relative to the data or runs folder it was found under."""
         return picker.job_label(src, _output_roots())
 
-    def _allowed(path: str) -> Path:
+    def _allowed(path: str) -> Ref:
         return picker.resolve_allowed(path, _output_roots())
 
     def _picker_call(fn, *a):
@@ -531,7 +542,12 @@ def create_app(services: Services | None = None) -> FastAPI:
 
     def _pixel(lat: float, lng: float, cls, img, names, year=None, month=None):
         try:
-            return render.inspect(cls, img, lat, lng, names, year, month)
+            refs = [r for r in (cls, img) if r is not None]
+            with read_all(refs) as paths:
+                got = iter(paths)
+                lcls = next(got) if cls is not None else None
+                limg = next(got) if img is not None else None
+                return render.inspect(lcls, limg, lat, lng, names, year, month)
         except render.RenderError as e:
             raise HTTPException(422, str(e))
         except Exception as e:      # an unreadable raster is a 422 for the click, not a 500
@@ -552,12 +568,12 @@ def create_app(services: Services | None = None) -> FastAPI:
         names = _names(render.legend(model, files.get("class"), codes))
         return _pixel(lat, lng, files.get("class"), files.get("image"), names, month["year"], month["month"])
 
-    def _folder_model(cls: Path) -> tuple[dict | None, dict]:
+    def _folder_model(cls: Ref) -> tuple[dict | None, dict]:
         """The model (and refinement codes) of the job folder a class map sits in, if its job.json says."""
         model, codes = None, {}
         job = None
         try:
-            job = json.loads((cls.parent / "job.json").read_text(encoding="utf-8"))
+            job = cls.sibling("job.json").read_json()
         except (OSError, ValueError):
             job = _job_owning(cls)        # a results folder holds no job.json: ask the store
         if isinstance(job, dict):
@@ -566,30 +582,39 @@ def create_app(services: Services | None = None) -> FastAPI:
                 codes = render.refinement_codes(model)
         return model, codes
 
-    def _job_owning(cls: Path) -> dict | None:
+    def _job_owning(cls: Ref) -> dict | None:
         """The job whose results folder contains this class map, if any."""
-        try:
-            cls = cls.resolve()
-        except OSError:
-            return None
+        lp = cls.local_path()
+        if lp is not None:
+            try:
+                lp = lp.resolve()
+            except OSError:
+                return None
         for j in svc.get().store.list():
             out = j.get("output_dir")
-            if out and out.startswith("s3://"):
+            if not out:
+                continue
+            if lp is None:
+                if out.startswith("s3://") and cls.uri.startswith(out.rstrip("/") + "/"):
+                    return j
+                continue
+            if out.startswith("s3://"):
                 continue
             try:
-                if out and cls.is_relative_to(Path(out).resolve()):
+                if lp.is_relative_to(Path(out).resolve()):
                     return j
             except OSError:
                 continue
         return None
 
-    def _folder_legend(cls: Path | None) -> list[dict]:
+    def _folder_legend(cls: Ref | None) -> list[dict]:
         """Legend for a loose class map: the class list of the job it came from, else generic names."""
         if cls is None:
             return []
         model, codes = _folder_model(cls)
         if not (model or {}).get("classes"):
-            model = {"classes": {str(c): f"class {c}" for c in sorted(render.present_codes(cls))}}
+            with cls.read() as local:
+                model = {"classes": {str(c): f"class {c}" for c in sorted(render.present_codes(local))}}
         return render.legend(model, cls, codes)
 
     @app.get("/api/class-maps")
@@ -621,22 +646,23 @@ def create_app(services: Services | None = None) -> FastAPI:
         months, legend_rows = [], {}
         for i, (src, cls, ym) in enumerate(entries):
             try:
-                bounds = render.bounds_latlng(cls)
+                with cls.read() as local:
+                    bounds = render.bounds_latlng(local)
             except Exception as e:
                 raise HTTPException(422, f"{src.name}: {e}")
             job = _job_label(src)
-            label = f"{render.MONTH_ABBR[ym[1] - 1]} {ym[0]}" if ym else src.stem
+            label = f"{render.MONTH_ABBR[ym[1] - 1]} {ym[0]}" if ym else picker._stem(src)
             if ym and counts[ym] > 1:
                 label += f" · {job}"
             months.append({"year": ym[0] if ym else None, "month": ym[1] if ym else None,
-                           "key": f"m{i}" if len(entries) > 1 else "file", "label": label, "path": str(src),
+                           "key": f"m{i}" if len(entries) > 1 else "file", "label": label, "path": _ref_str(src),
                            "job": job, "status": "done", "attention": False, "reason": None, "stats": None,
-                           "has_class": True, "bounds": bounds, "v": int(cls.stat().st_mtime)})
+                           "has_class": True, "bounds": bounds, "v": _version(cls)})
             for row in _folder_legend(cls):
                 legend_rows.setdefault(row["code"], row)
         legend = [legend_rows[c] for c in sorted(legend_rows)]
         first = entries[0][0]
-        return {"id": None, "path": str(first), "name": picker.area_name(first), "model": None,
+        return {"id": None, "path": _ref_str(first), "name": picker.area_name(first), "model": None,
                 "refined": any(r["refined"] for r in legend), "multi": len(entries) > 1,
                 "months": months, "legend": legend,
                 "pair": pairing.pick_pair([(m["year"], m["month"]) if m["year"] else None for m in months])}
@@ -674,7 +700,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         model, _ = _folder_model(cls)
         ym = picker.year_month(src)
         return {"path": cls, "model": (model or {}).get("id"), "legend": _folder_legend(cls),
-                "label": f"{render.MONTH_ABBR[ym[1] - 1]} {ym[0]}" if ym else src.stem, "job": _job_label(src),
+                "label": f"{render.MONTH_ABBR[ym[1] - 1]} {ym[0]}" if ym else picker._stem(src), "job": _job_label(src),
                 "area": picker.area_name(src), "ym": ym, "file": cls.name}
 
     def _without_excluded(tr: dict) -> dict:
@@ -696,7 +722,8 @@ def create_app(services: Services | None = None) -> FastAPI:
             raise HTTPException(422, "could not read one of the class maps")
         stats = [_stats(x["path"]) for x in sides]
         try:
-            tr = classmap.transition_matrix(sides[0]["path"], sides[1]["path"])
+            with read_all([sides[0]["path"], sides[1]["path"]]) as (pa, pb):
+                tr = classmap.transition_matrix(pa, pb)
         except classmap.ClassMapError as e:
             raise HTTPException(422, str(e))
         if tr["available"]:

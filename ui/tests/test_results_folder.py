@@ -158,8 +158,8 @@ def test_viewer_render_stats_inspect_compare_work_for_any_results_folder(api, cu
     assert api.get("/api/compare", params={"a": a, "b": b}).status_code == 200
     assert api.get("/api/export/bar", params={"a": a, "b": b}).status_code == 200
     assert api.get("/api/export/excel", params={"a": a, "b": b}).status_code == 200
-    # the render cache sits beside the class map, in the results folder
-    assert any(out.rglob("*.png"))
+    # render and count caches live in the cache area, never in the results folder
+    assert not any(out.rglob("*.png")) and not any(out.rglob("*.counts.json"))
     d = api.get(f"/api/jobs/{jid}").json()
     assert d["output_dir"] == str(out)
 

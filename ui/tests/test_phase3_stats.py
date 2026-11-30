@@ -100,6 +100,7 @@ def test_second_request_does_not_read_the_raster(tmp_path, monkeypatch):
     p = write_arr(tmp_path / "m.tif", _arr())
     first = classmap.cached_count_classes(p)
     assert classmap.cache_path(p).exists()
+    assert not list(tmp_path.glob("*.counts.json"))        # nothing is written beside the source
     calls = _spy_opens(monkeypatch)
     assert classmap.cached_count_classes(p) == first and calls == []
 
@@ -123,7 +124,7 @@ def test_missing_or_corrupt_cache_falls_back(tmp_path, junk):
     p = write_arr(tmp_path / "m.tif", _arr())
     classmap.cache_path(p).write_bytes(junk)
     assert classmap.cached_count_classes(p)["counts"] == {1: 50}
-    assert classmap._read_cache(classmap.cache_path(p), p.stat().st_mtime_ns, p.stat().st_size) is not None
+    assert classmap._read_cache(classmap.cache_path(p)) is not None
 
 
 def test_tampered_totals_are_recounted(tmp_path):

@@ -5,6 +5,7 @@ Synthetic rasters in a temporary job folder; no network, no browser.
 import json
 
 import numpy as np
+from landcover.paths import storage
 import pytest
 
 pytest.importorskip("fastapi")
@@ -147,10 +148,10 @@ def test_resolution_is_capped_and_results_are_cached(job):
     full = render.render_png(src, "class")
     mtime = full.stat().st_mtime_ns
     assert render.render_png(src, "class") == full and full.stat().st_mtime_ns == mtime     # served from cache
-    assert full.parent == src.parent and full.name.startswith(src.stem)                     # cached beside source
-    src.touch()
-    render.render_png(src, "class")
-    assert full.stat().st_mtime_ns >= mtime
+    assert not list(src.parent.glob("*.png"))                                               # not beside the source
+    assert storage().resolved_cache_root in full.parents                                    # in the cache area
+    src.write_bytes(src.read_bytes() + b"\0")                                               # new identity (size)
+    assert render.render_png(src, "class") != full
 
 
 def test_bare_class_map_gets_stable_fallback_colours(tmp_path):

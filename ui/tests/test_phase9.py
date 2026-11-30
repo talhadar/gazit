@@ -299,7 +299,8 @@ def test_picker_pairs_class_map_with_quality_raster_then_legacy_image(tmp_path):
     from landcover_ui import picker
     write_class(tmp_path / "a_202103_class.tif")
     write_image_with_days(tmp_path / "a_202103.tif")
-    assert picker.class_and_image(tmp_path / "a_202103_class.tif")[1] == tmp_path / "a_202103.tif"
+    pair = lambda: picker.class_and_image(tmp_path / "a_202103_class.tif")[1].local_path()    # noqa: E731
+    assert pair() == tmp_path.resolve() / "a_202103.tif"
     write_quality_raster(tmp_path / "a_202103_quality.tif")
-    assert picker.class_and_image(tmp_path / "a_202103_class.tif")[1] == tmp_path / "a_202103_quality.tif"
+    assert pair() == tmp_path.resolve() / "a_202103_quality.tif"
     assert picker.classify(tmp_path / "a_202103_quality.tif") == "image"

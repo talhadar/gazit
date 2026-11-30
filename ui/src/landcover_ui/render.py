@@ -5,7 +5,7 @@ what a pixel looks like happens here:
 
 * classes: nearest-neighbour warp, colours from the raster's own colour table, nodata and hidden classes
   transparent;
-* capped at about ``MAX_PX`` on the long side, and cached beside the source file.
+* capped at about ``MAX_PX`` on the long side, and cached in the cache area keyed by the source's identity.
 
 Images (7-band composites) are never rendered; the pixel popup only reads one for quality and date.
 """
@@ -24,6 +24,10 @@ from affine import Affine
 from PIL import Image
 from rasterio.enums import Resampling
 from rasterio.warp import calculate_default_transform, reproject
+
+from landcover.storage import Ref
+
+from . import rasters
 
 MAX_PX = 4096
 WEB_MERCATOR = "EPSG:3857"
@@ -130,39 +134,50 @@ def _render_class(path: Path, hidden: frozenset[int], max_px: int) -> tuple[np.n
     return _lut(table, hidden)[codes], *grid
 
 
-def _cache_path(src: Path, kind: str, hidden: frozenset[int], max_px: int) -> Path:
+def _png_suffix(kind: str, hidden: frozenset[int], max_px: int) -> str:
     tag = "" if not hidden else ".h" + "-".join(str(c) for c in sorted(hidden))
     cap = "" if max_px == MAX_PX else f".{max_px}px"
-    return src.with_name(f"{src.stem}.render.{kind}{tag}{cap}.png")
+    return f".render.{kind}{tag}{cap}.png"
 
 
-def render_png(src: Path, kind: str, hidden: frozenset[int] | set[int] = frozenset(), *,
+def render_png(src: "Ref | Path | str", kind: str, hidden: frozenset[int] | set[int] = frozenset(), *,
                max_px: int = MAX_PX) -> Path:
-    """Render the class map ``src`` to a cached PNG and return its path."""
+    """Render the class map ``src`` (a path, URI or Ref) to a PNG in the cache area and return its path.
+
+    The PNG is keyed by the source's identity (URI + ETag/size), so a rewritten source is re-rendered and
+    nothing is written beside the source or into a results folder.
+    """
     if kind not in KINDS:
         raise RenderError(f"cannot render {kind!r}: only class maps are shown")
-    src = Path(src)
-    if not src.exists():
-        raise RenderError(f"{src.name} does not exist")
+    ref = rasters.locate(src)
     hidden = frozenset(hidden) | EXCLUDED_CODES
-    png = _cache_path(src, kind, hidden, max_px)
+    try:
+        png = rasters.derived_file(ref, _png_suffix(kind, hidden, max_px))
+    except FileNotFoundError:
+        raise RenderError(f"{ref.name} does not exist")
     with _lock_for(str(png)):
-        if png.exists() and png.stat().st_mtime >= src.stat().st_mtime:
+        if png.exists():
             return png
-        rgba, *_ = _render_class(src, hidden, max_px)
+        with ref.read() as local:
+            rgba, *_ = _render_class(local, hidden, max_px)
         tmp = png.with_name(png.name + ".tmp")
         Image.fromarray(rgba, "RGBA").save(tmp, format="PNG", compress_level=3)
         os.replace(tmp, png)
     return png
 
 
-def legend(model: dict | None, class_map: Path | None, refine_codes: dict | None = None) -> list[dict]:
+def legend(model: dict | None, class_map: "Ref | Path | None", refine_codes: dict | None = None) -> list[dict]:
     """Legend rows ``{code, name, color, refined}`` from the run's class list (and the stage-2 output codes
     when the job was refined); colours come from the class map's colour table."""
     names = {int(k): str(v) for k, v in ((model or {}).get("classes") or {}).items()}
     refined = {int(v): str(k) for k, v in (refine_codes or {}).items()}
     names.update(refined)
-    table = colour_table(class_map) if class_map and class_map.exists() else {}
+    table = {}
+    if class_map is not None:
+        ref = rasters.locate(class_map)
+        if ref.exists():
+            with ref.read() as local:
+                table = colour_table(local)
     rows = []
     for i, code in enumerate(sorted(c for c in names if c not in EXCLUDED_CODES)):
         rgb = table.get(code) or FALLBACK_PALETTE[i % len(FALLBACK_PALETTE)]
@@ -182,8 +197,8 @@ def parse_hidden(text: str | None) -> frozenset[int]:
     return frozenset(codes)
 
 
-def month_files(folder: Path, month: dict) -> dict[str, Path]:
-    """Output files recorded for a finished month, as paths guaranteed to sit directly in the job folder."""
+def month_files(folder: Ref, month: dict) -> dict[str, Ref]:
+    """Output files recorded for a finished month, as refs guaranteed to sit directly in the job folder."""
     out = {}
     outputs = month.get("outputs") or {}
 

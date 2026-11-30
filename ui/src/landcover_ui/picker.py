@@ -2,7 +2,10 @@
 folders that jobs recorded (``output_dir``).
 
 Every path that comes from the browser goes through :func:`resolve_allowed`, which resolves symlinks and
-``..`` first and only then checks that the result sits under one of the allowed roots.
+``..`` first and only then checks that the result sits under one of the allowed roots. Files are addressed by
+:class:`~landcover.storage.Ref`, so a local path and an ``s3://`` URI (a job's S3 results folder, or the S3
+predictions area) open the same way; S3 objects are classified by file name instead of being downloaded to look
+at their headers.
 """
 from __future__ import annotations
 
@@ -13,6 +16,10 @@ from pathlib import Path
 
 import rasterio
 import rasterio.errors
+
+from landcover.storage import Ref
+
+from . import rasters
 
 
 SUFFIXES = {".tif", ".tiff"}
@@ -67,18 +74,72 @@ def _resolved_roots(output_roots: Iterable[Path | str] = ()) -> dict[str, Path]:
     return out
 
 
-def job_label(src: Path, output_roots: Iterable[Path | str] = ()) -> str:
+def _s3_roots(output_roots: Iterable[Path | str] = ()) -> dict[str, Ref]:
+    """S3 prefixes the picker may open from: job results folders on S3, and the predictions area when on S3."""
+    from landcover.paths import artifact
+    refs: list[Ref] = []
+    try:
+        pred = artifact("predictions")
+        if pred.local_path() is None:
+            refs.append(pred)
+    except Exception:             # no usable storage config: nothing to offer
+        pass
+    for raw in output_roots:
+        if str(raw).startswith("s3://"):
+            try:
+                refs.append(rasters.locate(str(raw)))
+            except (ValueError, NotImplementedError):
+                continue
+    out: dict[str, Ref] = {}
+    for r in refs:
+        if not any(r.uri.rstrip("/") == o.uri.rstrip("/") or r.uri.startswith(o.uri.rstrip("/") + "/")
+                   for o in out.values()):
+            out[f"output:s3:{len(out) + 1}"] = r
+    return out
+
+
+def _s3_under(uri: str, root: Ref) -> bool:
+    base = root.uri.rstrip("/")
+    return uri == base or uri.startswith(base + "/")
+
+
+def job_label(src: Ref, output_roots: Iterable[Path | str] = ()) -> str:
     """The job folder a class map sits in: relative to its data or runs folder, or led by the results folder's name."""
-    for label, root in _resolved_roots(output_roots).items():
-        if src.is_relative_to(root):
-            return _label_under(label, root, src)
+    lp = src.local_path()
+    if lp is not None:
+        for label, root in _resolved_roots(output_roots).items():
+            if lp.is_relative_to(root):
+                return _label_under(label, root, lp)
+        return lp.parent.name
+    for label, root in _s3_roots(output_roots).items():
+        if _s3_under(src.uri, root):
+            rel = src.parent.uri[len(root.uri.rstrip("/")):].strip("/")
+            name = root.name or root.uri.rstrip("/").rsplit("/", 1)[-1]
+            return f"{name}/{rel}" if rel else name
     return src.parent.name
 
 
-def resolve_allowed(path: str, output_roots: Iterable[Path | str] = ()) -> Path:
-    """The resolved file for ``path``, or a :class:`PickerError` (403 outside the roots, 404 missing, 422 not a raster)."""
+def resolve_allowed(path: str, output_roots: Iterable[Path | str] = ()) -> Ref:
+    """The ref for ``path`` (a local path or ``s3://`` URI), or a :class:`PickerError` (403 outside the roots,
+    404 missing, 422 not a raster)."""
     if not isinstance(path, str) or not path or "\x00" in path:
         raise PickerError(422, "missing file path")
+    if path.startswith("s3://"):
+        try:
+            ref = rasters.locate(path)
+        except (ValueError, NotImplementedError):
+            raise PickerError(422, "invalid file path")
+        if not any(_s3_under(ref.uri, r) for r in _s3_roots(output_roots).values()):
+            raise PickerError(403, "only files in the data and runs folders and job results folders can be opened")
+        if ref.suffix.lower() not in SUFFIXES:
+            raise PickerError(422, "only GeoTIFF rasters can be opened")
+        try:
+            found = ref.exists()
+        except Exception:
+            raise PickerError(502, "could not reach S3")
+        if not found:
+            raise PickerError(404, "file not found")
+        return ref
     try:
         p = Path(path).resolve(strict=False)
     except (OSError, ValueError):
@@ -89,14 +150,19 @@ def resolve_allowed(path: str, output_roots: Iterable[Path | str] = ()) -> Path:
         raise PickerError(422, "only GeoTIFF rasters can be opened")
     if not p.is_file():
         raise PickerError(404, "file not found")
-    return p
+    return rasters.locate(p)
 
 
-def classify(path: Path) -> str | None:
+def classify(path: "Ref | Path") -> str | None:
     """``"class"`` for a single-band uint8 map, ``"image"`` for the 7-band composite layout or the
-    2-band uint8 (day, quality) raster, else ``None``."""
+    2-band uint8 (day, quality) raster, else ``None``. On S3 the file name decides (``_class`` / ``_quality``)."""
+    ref = rasters.locate(path)
+    lp = ref.local_path()
+    if lp is None:
+        stem = ref.name[: len(ref.name) - len(ref.suffix)]
+        return "class" if stem.endswith("_class") else "image" if stem.endswith("_quality") else None
     try:
-        with rasterio.open(path) as src:
+        with rasterio.open(lp) as src:
             if src.count == 1 and src.dtypes[0] == "uint8":
                 return "class"
             if src.count == IMAGE_BANDS or (src.count == QUALITY_BANDS and src.dtypes[0] == "uint8"):
@@ -106,34 +172,40 @@ def classify(path: Path) -> str | None:
     return None
 
 
-def year_month(path: Path) -> tuple[int, int] | None:
-    m = _YM.search(path.stem)
+def _stem(ref: Ref) -> str:
+    return ref.name[: len(ref.name) - len(ref.suffix)]
+
+
+def year_month(path: "Ref | Path") -> tuple[int, int] | None:
+    m = _YM.search(Path(path.name if isinstance(path, Ref) else path).stem)
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
-def class_and_image(path: Path) -> tuple[Path, Path | None]:
+def class_and_image(path: "Ref | Path") -> tuple[Ref, Ref | None]:
     """The class map at ``path`` and, if one sits beside it (``X_class.tif`` -> ``X.tif``), its quality raster
     (``X_class.tif`` -> ``X_quality.tif``) or, for older outputs, its 7-band image (``X.tif``).
 
     The image is never displayed; the pixel popup reads it for quality and acquisition date only.
     Anything that is not a class map is refused, so an image can never be opened by itself.
     """
-    if classify(path) != "class":
-        raise PickerError(422, f"{path.name} is not a class map")
-    base = path.stem[:-6] if path.stem.endswith("_class") else None
+    ref = rasters.locate(path)
+    if classify(ref) != "class":
+        raise PickerError(422, f"{ref.name} is not a class map")
+    stem = _stem(ref)
+    base = stem[:-6] if stem.endswith("_class") else None
     for suffix in ("_quality", ""):
-        other = path.with_name(base + suffix + path.suffix) if base else None
-        if other and other.is_file() and classify(other) == "image":
-            return path, other
-    return path, None
+        other = ref.sibling(base + suffix + ref.suffix) if base else None
+        if other is not None and other.exists() and classify(other) == "image":
+            return ref, other
+    return ref, None
 
 
-def area_name(path: Path) -> str:
+def area_name(path: "Ref | Path") -> str:
     """The file-name text before the year and month (``field_202103_class.tif`` -> ``field``).
 
     A name with no year and month is its own area, minus a trailing ``_class``.
     """
-    stem = path.stem
+    stem = Path(path.name if isinstance(path, Ref) else path).stem
     m = _YM.search(stem)
     base = stem[:m.start()] if m else stem.removesuffix("_class")
     return base.strip("_- .") or stem
@@ -180,10 +252,30 @@ def list_class_maps(output_roots: Iterable[Path | str] = ()) -> dict:
                 break
         if truncated:
             break
+    s3_roots = _s3_roots(output_roots)
+    for label, root in s3_roots.items():
+        if truncated:
+            break
+        try:
+            objects = root.list().objects
+        except Exception:                 # an unreachable bucket offers nothing, it does not fail the listing
+            continue
+        for ref in objects:
+            if ref.suffix.lower() not in SUFFIXES or ".render." in ref.name.lower() or classify(ref) != "class":
+                continue
+            if scanned >= MAX_SCAN:
+                truncated = True
+                break
+            scanned += 1
+            info = ref.stat()
+            ym = year_month(ref)
+            found.append({"path": ref.uri, "name": ref.name, "area": area_name(ref), "root": "output",
+                          "job": job_label(ref, output_roots), "bytes": info.size if info else 0,
+                          "month": f"{ym[0]}-{ym[1]:02d}" if ym else None})
     groups: dict[str, list[dict]] = {}
     for r in found:
         groups.setdefault(r["area"], []).append(r)
     out = [{"area": a, "maps": sorted(maps, key=lambda r: (r["month"] or "", r["job"], r["name"]))}
            for a, maps in sorted(groups.items(), key=lambda kv: kv[0].lower())]
     return {"groups": out, "total": len(found), "truncated": truncated,
-            "roots": {k: str(v) for k, v in all_roots.items()}}
+            "roots": {**{k: str(v) for k, v in all_roots.items()}, **{k: v.uri for k, v in s3_roots.items()}}}

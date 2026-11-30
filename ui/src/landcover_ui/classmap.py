@@ -14,6 +14,10 @@ import rasterio
 import rasterio.errors
 from rasterio.windows import Window
 
+from landcover.storage import Ref
+
+from . import rasters
+
 NODATA = 255
 BLOCK_PIXELS = 1 << 22        # ~4 M pixels (4 MB as uint8) per read
 
@@ -56,20 +60,14 @@ def count_classes(path: Path, *, block_pixels: int = BLOCK_PIXELS) -> dict:
     return {"counts": counts, "nodata": nd, "total": int(sum(counts.values()))}
 
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 
-def cache_path(path: Path) -> Path:
-    """The count cache lives beside the source file: ``<name>.counts.json``."""
-    path = Path(path)
-    return path.with_name(path.name + ".counts.json")
-
-
-def _read_cache(cache: Path, mtime_ns: int, size: int) -> dict | None:
-    """The cached result, or None if missing, corrupt, stale or malformed (never raises)."""
+def _read_cache(cache: Path) -> dict | None:
+    """The cached result, or None if missing, corrupt or malformed (never raises)."""
     try:
         d = json.loads(cache.read_text())
-        if d["version"] != CACHE_VERSION or d["mtime_ns"] != mtime_ns or d["size"] != size:
+        if d["version"] != CACHE_VERSION:
             return None
         counts = {int(k): int(v) for k, v in d["result"]["counts"].items()}
         res = {"counts": dict(sorted(counts.items())), "nodata": int(d["result"]["nodata"]),
@@ -79,11 +77,11 @@ def _read_cache(cache: Path, mtime_ns: int, size: int) -> dict | None:
         return None
 
 
-def _write_cache(cache: Path, mtime_ns: int, size: int, result: dict) -> None:
-    """Best effort: a read-only folder just means no cache. Written atomically."""
+def _write_cache(cache: Path, result: dict) -> None:
+    """Best effort: an unwritable cache area just means no cache. Written atomically."""
     tmp = cache.with_name(cache.name + f".{os.getpid()}.tmp")
     try:
-        payload = {"version": CACHE_VERSION, "mtime_ns": mtime_ns, "size": size,
+        payload = {"version": CACHE_VERSION,
                    "result": {"counts": {str(k): v for k, v in result["counts"].items()},
                               "nodata": result["nodata"], "total": result["total"]}}
         tmp.write_text(json.dumps(payload))
@@ -95,22 +93,30 @@ def _write_cache(cache: Path, mtime_ns: int, size: int, result: dict) -> None:
             pass
 
 
-def cached_count_classes(path: Path, *, block_pixels: int = BLOCK_PIXELS) -> dict:
-    """``count_classes`` with a cache beside the file, keyed by the file's mtime and size.
+def cache_path(src: "Ref | Path | str") -> Path:
+    """The count cache of this version of the source, in the cache area (keyed by source identity)."""
+    return rasters.derived_file(rasters.locate(src), ".counts.json")
 
-    A changed, rebuilt, missing or corrupt cache falls back to counting. Errors are never cached.
+
+def cached_count_classes(src: "Ref | Path | str", *, block_pixels: int = BLOCK_PIXELS) -> dict:
+    """``count_classes`` with a cache in the cache area, keyed by the source's identity (URI, ETag/size).
+
+    A changed, missing or corrupt cache falls back to counting. Errors are never cached.
     """
-    path = Path(path)
+    ref = rasters.locate(src)
     try:
-        st = path.stat()
-    except OSError as e:
-        raise ClassMapError(f"could not read {path.name}: {e}") from e
-    cache = cache_path(path)
-    hit = _read_cache(cache, st.st_mtime_ns, st.st_size)
+        cache = cache_path(ref)
+    except FileNotFoundError as e:
+        raise ClassMapError(f"could not read {ref.name}: not found") from e
+    hit = _read_cache(cache)
     if hit is not None:
         return hit
-    result = count_classes(path, block_pixels=block_pixels)
-    _write_cache(cache, st.st_mtime_ns, st.st_size, result)
+    try:
+        with ref.read() as p:
+            result = count_classes(p, block_pixels=block_pixels)
+    except OSError as e:
+        raise ClassMapError(f"could not read {ref.name}: {e}") from e
+    _write_cache(cache, result)
     return result
 
 
