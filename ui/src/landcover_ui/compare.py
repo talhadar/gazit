@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 UNKNOWN_COLOR = [125, 141, 134]
+COVERAGE_GAP = 0.03      # sides whose share of the polygon with data differs by more than this are flagged
 
 
 def _pct(n: int, total: int) -> float:
@@ -43,3 +44,15 @@ def warnings(model_a: str | None, model_b: str | None, legend_a: list[dict], leg
         out.append("The two maps use different class lists (codes " + ", ".join(map(str, diff)) +
                    "); read the per-class change with care.")
     return out
+
+
+def coverage_warnings(a: dict, b: dict, label_a: str, label_b: str) -> list[str]:
+    """A warning when the two sides see noticeably different shares of the polygon (``coverage`` in 0..1).
+
+    Missing data (cloud, a different extent) would otherwise read as land-cover change in the class table.
+    """
+    ca, cb = a["coverage"], b["coverage"]
+    if round(abs(ca - cb), 6) <= COVERAGE_GAP:
+        return []
+    return [f"The two maps cover different shares of the polygon ({label_a}: {ca * 100:.0f}%, {label_b}: {cb * 100:.0f}%); "
+            "part of any change may be missing data, not land cover."]

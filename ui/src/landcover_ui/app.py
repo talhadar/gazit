@@ -762,8 +762,15 @@ def create_app(services: Services | None = None) -> FastAPI:
         return {**tr, "codes": [tr["codes"][i] for i in keep], "matrix": matrix,
                 "excluded": tr["excluded"] + tr["total"] - total, "total": total}
 
-    def _compare(a: str, b: str) -> tuple[dict, list[dict]]:
-        """The compare result for two refs (``a`` is From), and the two resolved sides."""
+    def _compare(a: str, b: str, poly: str | None = None) -> tuple[dict, list[dict]]:
+        """The compare result for two refs (``a`` is From), and the two resolved sides.
+
+        With ``poly`` every table counts only pixels inside that registered polygon, each side reports its
+        coverage and a gap between the two coverages adds a warning.
+        """
+        info = geom = None
+        if poly is not None:
+            info, geom = _polygon_or_404(poly)
         try:
             sides = [_compare_side(a), _compare_side(b)]
         except HTTPException:
@@ -771,25 +778,35 @@ def create_app(services: Services | None = None) -> FastAPI:
         except Exception as e:      # an unreadable map (colour table) is a 422 for this comparison only
             log.warning("compare: %s", e)
             raise HTTPException(422, "could not read one of the class maps")
-        stats = [_stats(x["path"]) for x in sides]
+        stats = [_stats(x["path"], poly) for x in sides]
         try:
             with read_all([sides[0]["path"], sides[1]["path"]]) as (pa, pb):
-                tr = classmap.transition_matrix(pa, pb)
+                tr = classmap.transition_matrix(pa, pb, mask=geom)
+        except classmap.PolygonTooSmallError as e:
+            raise HTTPException(422, str(e), headers={POLYGON_PROBLEM: "too-small"})
         except classmap.ClassMapError as e:
             raise HTTPException(422, str(e))
         if tr["available"]:
             tr = _without_excluded(tr)
             tr["top"] = classmap.top_changes(tr["codes"], tr["matrix"])
         side = lambda i: {k: sides[i][k] for k in ("label", "job", "model", "file")} | stats[i]    # noqa: E731
-        return ({"transitions": tr, "from": side(0), "to": side(1),
-                 "classes": compare.class_table(stats[0], stats[1], sides[0]["legend"], sides[1]["legend"]),
-                 "warnings": compare.warnings(sides[0]["model"], sides[1]["model"], sides[0]["legend"], sides[1]["legend"])},
-                sides)
+        warns = compare.warnings(sides[0]["model"], sides[1]["model"], sides[0]["legend"], sides[1]["legend"])
+        if info is not None:
+            warns += compare.coverage_warnings(stats[0], stats[1], sides[0]["label"], sides[1]["label"])
+        result = {"transitions": tr, "from": side(0), "to": side(1),
+                  "classes": compare.class_table(stats[0], stats[1], sides[0]["legend"], sides[1]["legend"]),
+                  "warnings": warns}
+        if info is not None:
+            result["polygon"] = info
+        return result, sides
 
     @app.get("/api/compare")
-    def compare_maps(a: str, b: str):
-        """Per-class comparison of two class maps (``a`` is From, ``b`` is To), with warnings."""
-        return _compare(a, b)[0]
+    def compare_maps(a: str, b: str, poly: str | None = None):
+        """Per-class comparison of two class maps (``a`` is From, ``b`` is To), with warnings.
+
+        With ``poly`` (a registered statistics polygon id) only pixels whose centre lies inside it are compared.
+        """
+        return _compare(a, b, poly)[0]
 
     # ------------------------------------------------------------------ exports
     @app.get("/api/export/excel")

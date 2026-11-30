@@ -76,6 +76,12 @@ def count_classes(path: Path, *, block_pixels: int = BLOCK_PIXELS) -> dict:
     return {"counts": counts, "nodata": nd, "total": int(sum(counts.values()))}
 
 
+def _to_raster_crs(src, geometry: BaseGeometry) -> BaseGeometry:
+    """A WGS84 (lon/lat) geometry in the CRS of the open raster ``src``."""
+    fwd = pyproj.Transformer.from_crs(4326, src.crs, always_xy=True).transform
+    return shapely.transform(geometry, lambda xy: np.column_stack(fwd(xy[:, 0], xy[:, 1])))
+
+
 def _pixel_window(src, geom: BaseGeometry) -> tuple[int, int, int, int]:
     """Smallest block ``(col0, row0, col1, row1)`` of the raster grid, extended past the raster edges if need be,
     whose pixels include every pixel centre inside ``geom`` (a geometry in the raster's CRS)."""
@@ -105,8 +111,7 @@ def count_classes_in_polygon(path: Path, geometry: BaseGeometry, *, block_pixels
             if src.crs is None:
                 raise ClassMapError(f"{Path(path).name} has no coordinate system")
             nodata = _nodata_codes(src)
-            fwd = pyproj.Transformer.from_crs(4326, src.crs, always_xy=True).transform
-            geom = shapely.transform(geometry, lambda xy: np.column_stack(fwd(xy[:, 0], xy[:, 1])))
+            geom = _to_raster_crs(src, geometry)
             col0, row0, col1, row1 = _pixel_window(src, geom)
             vw = max(1, col1 - col0)
             hist = np.zeros(256, np.int64)
@@ -258,12 +263,17 @@ def grid_signature(path: Path) -> tuple:
         raise ClassMapError(f"could not read {Path(path).name}: {e}") from e
 
 
-def transition_matrix(path_a: Path, path_b: Path, *, block_pixels: int = BLOCK_PIXELS) -> dict:
+def transition_matrix(path_a: Path, path_b: Path, *, mask: BaseGeometry | None = None,
+                      block_pixels: int = BLOCK_PIXELS) -> dict:
     """Pixels that went from each class in A to each class in B, read in aligned strips.
 
     Pixels that are nodata in either map are left out and counted in ``excluded``. Returns
     ``{"available": True, "codes": [...], "matrix": [[from][to]], "excluded": n, "total": n}``, or
     ``{"available": False, "reason": str}`` when the grids differ. ``codes`` is the union of codes that occur.
+
+    With ``mask`` (a WGS84 geometry) only pixels whose centre lies inside it are looked at, and only the raster
+    window under its bounding box is read. Pixels outside the mask are not counted at all: they are neither in
+    ``matrix`` nor in ``excluded``.
     """
     try:
         if grid_signature(path_a) != grid_signature(path_b):
@@ -275,15 +285,27 @@ def transition_matrix(path_a: Path, path_b: Path, *, block_pixels: int = BLOCK_P
             for src in (a, b):
                 if src.count != 1:
                     raise ClassMapError(f"{Path(src.name).name} is not a single-band class map")
-            nds = [{NODATA} | ({int(s.nodata)} if s.nodata is not None and float(s.nodata).is_integer()
-                               and 0 <= s.nodata <= 255 else set()) for s in (a, b)]
-            for win in _strips(a.width, a.height, block_pixels):
+            nds = [_nodata_codes(s) for s in (a, b)]
+            geom = None
+            if mask is None:
+                strips = _strips(a.width, a.height, block_pixels)
+            else:
+                if a.crs is None:
+                    raise ClassMapError(f"{Path(a.name).name} has no coordinate system")
+                geom = _to_raster_crs(a, mask)
+                strips = _window_strips(a, _pixel_window(a, geom), block_pixels)
+            for win in strips:
                 ba, bb = a.read(1, window=win), b.read(1, window=win)
                 if ba.dtype != np.uint8 or bb.dtype != np.uint8:
                     raise ClassMapError("class maps must be 8-bit")
                 bad = np.isin(ba, list(nds[0])) | np.isin(bb, list(nds[1]))
-                excluded += int(bad.sum())
                 keep = ~bad
+                if geom is not None:      # outside the polygon: not counted at all (unlike nodata, which is "excluded")
+                    inside = rasterize([(geom, 1)], out_shape=ba.shape, fill=0, dtype="uint8",
+                                       transform=window_transform(win, a.transform), all_touched=False).astype(bool)
+                    bad &= inside
+                    keep &= inside
+                excluded += int(bad.sum())
                 hist += np.bincount((ba[keep].astype(np.int32) << 8) | bb[keep], minlength=256 * 256)
     except ClassMapError:
         raise
@@ -294,6 +316,17 @@ def transition_matrix(path_a: Path, path_b: Path, *, block_pixels: int = BLOCK_P
     matrix = [[int(h[i, j]) for j in codes] for i in codes]
     return {"available": True, "codes": [int(c) for c in codes], "matrix": matrix,
             "excluded": excluded, "total": int(h.sum())}
+
+
+def _window_strips(src, block: tuple[int, int, int, int], block_pixels: int):
+    """Strips of at most ``block_pixels`` over the part of the pixel block ``(col0, row0, col1, row1)`` on the raster."""
+    col0, row0 = max(0, block[0]), max(0, block[1])
+    col1, row1 = min(src.width, block[2]), min(src.height, block[3])
+    if col1 <= col0 or row1 <= row0:
+        return
+    rows = max(1, block_pixels // (col1 - col0))
+    for top in range(row0, row1, rows):
+        yield Window(col0, top, col1 - col0, min(rows, row1 - top))
 
 
 def top_changes(codes: list[int], matrix: list[list[int]], limit: int = 10) -> list[dict]:

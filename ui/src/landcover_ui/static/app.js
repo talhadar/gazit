@@ -1264,7 +1264,7 @@
   $("cp-to").addEventListener("change", (e) => pickCompare("to", Number(e.target.value)));
   $("cp-reset").addEventListener("click", () => { const p = vs.data.pair; cmp.from = p.from; cmp.to = p.to; cmp.manual = false; loadCompare(); });
 
-  const cmpKey = () => { const m = vs.data.months; return `${mapRef(m[cmp.from])}|${mapRef(m[cmp.to])}|${m[cmp.from].v}|${m[cmp.to].v}`; };
+  const cmpKey = () => { const m = vs.data.months; return `${mapRef(m[cmp.from])}|${mapRef(m[cmp.to])}|${m[cmp.from].v}|${m[cmp.to].v}${polyParam()}`; };
 
   // ---------- transitions: what became what, between the From and To maps ----------
   const tr = { mode: "px" };
@@ -1327,8 +1327,11 @@
     $("tr-ex").textContent = `${fmtInt(t.excluded)} pixels left out (no data in one or both maps); ${fmtInt(t.total)} compared.`;
   }
 
-  function pairCell(pct, px, total) {
-    const td = el("td", "n"); td.append(el("b", "", total ? fmtPctC(pct) + "%" : "–"), el("small", "", fmtInt(px)));
+  // with a polygon every pixel count is followed by its area in hectares; m2 is the area of one pixel
+  const withHa = (text, n, m2) => (m2 ? `${text} · ${fmtHa(n * m2)} ha` : text);
+  const fmtSignedHa = (m2) => `${m2 > 0 ? "+" : m2 < 0 ? "−" : ""}${fmtHa(Math.abs(m2))} ha`;      // m2: To area − From area
+  function pairCell(pct, px, total, m2) {
+    const td = el("td", "n"); td.append(el("b", "", total ? fmtPctC(pct) + "%" : "–"), el("small", "", withHa(fmtInt(px), px, m2)));
     return td;
   }
   // ---------- export: the workbook is built by the server from the same two maps and the loaded set ----------
@@ -1386,6 +1389,7 @@
     warn.replaceChildren(...r.warnings.map((w) => el("li", "", w))); warn.hidden = !r.warnings.length;
     $("cp-h-from").textContent = r.from.label; $("cp-h-to").textContent = r.to.label;
     const max = Math.max(0.1, ...r.classes.map((c) => Math.abs(c.d_pp)));
+    const pxA = r.polygon ? r.from.pixel_area_m2 : 0, pxB = r.polygon ? r.to.pixel_area_m2 : 0;
     $("cp-body").replaceChildren(...r.classes.map((c) => {
       const tr = el("tr"); tr.dataset.off = vs.hidden.has(c.code) ? "1" : "0";
       if (tr.dataset.off === "1") tr.title = "Hidden in the legend; still counted";
@@ -1395,14 +1399,21 @@
       sw.append(i, nm);
       const k = dir(c.d_pixels), ch = el("td", "n ch"); ch.dataset.dir = k;
       const bar = el("span", "cp-bar"); bar.style.setProperty("--w", `${Math.round(Math.abs(c.d_pp) / max * 100)}%`);
-      ch.append(el("b", "", `${ARROW[k]} ${fmtPP(c.d_pp)} pp`), el("small", "", fmtSigned(c.d_pixels)), bar);
-      tr.append(sw, pairCell(c.from.pct, c.from.pixels, r.from.total), pairCell(c.to.pct, c.to.pixels, r.to.total), ch);
+      const dHa = r.polygon ? ` · ${fmtSignedHa(c.to.pixels * pxB - c.from.pixels * pxA)}` : "";      // the To side's pixels, as the change is To − From
+      ch.append(el("b", "", `${ARROW[k]} ${fmtPP(c.d_pp)} pp`), el("small", "", fmtSigned(c.d_pixels) + dHa), bar);
+      tr.append(sw, pairCell(c.from.pct, c.from.pixels, r.from.total, pxA), pairCell(c.to.pct, c.to.pixels, r.to.total, pxB), ch);
       return tr;
     }));
-    const tot = el("tr"); tot.append(el("td", "", "Total classified"), el("td", "n", fmtInt(r.from.total)), el("td", "n", fmtInt(r.to.total)),
-      el("td", "n", fmtSigned(r.to.total - r.from.total)));
-    const nd = el("tr", "nd"); nd.append(el("td", "", "No data"), el("td", "n", fmtInt(r.from.nodata)), el("td", "n", fmtInt(r.to.nodata)), el("td", "n", ""));
-    $("cp-foot").replaceChildren(tot, nd);
+    const tot = el("tr"); tot.append(el("td", "", "Total classified"), el("td", "n", withHa(fmtInt(r.from.total), r.from.total, pxA)),
+      el("td", "n", withHa(fmtInt(r.to.total), r.to.total, pxB)),
+      el("td", "n", fmtSigned(r.to.total - r.from.total) + (r.polygon ? ` · ${fmtSignedHa(r.to.total * pxB - r.from.total * pxA)}` : "")));
+    const nd = el("tr", "nd"); nd.append(el("td", "", r.polygon ? "No data (inside the polygon)" : "No data"),
+      el("td", "n", withHa(fmtInt(r.from.nodata), r.from.nodata, pxA)), el("td", "n", withHa(fmtInt(r.to.nodata), r.to.nodata, pxB)), el("td", "n", ""));
+    if (r.polygon) {      // what share of the polygon each map saw, next to the warning that flags a gap
+      const cov = el("tr", "nd"); cov.append(el("td", "", "Coverage of the polygon"), el("td", "n", `${fmtCoverage(r.from.coverage)}%`),
+        el("td", "n", `${fmtCoverage(r.to.coverage)}%`), el("td", "n", ""));
+      $("cp-foot").replaceChildren(tot, nd, cov);
+    } else $("cp-foot").replaceChildren(tot, nd);
     table.hidden = false;
     renderTransitions(r);
   }
@@ -1416,11 +1427,18 @@
     if (!entry || entry.error) {
       entry = { pending: true }; cmp.cache.set(key, entry);
       const a = mapRef(d.months[cmp.from]), b = mapRef(d.months[cmp.to]);
-      entry.promise = fetch(`/api/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`).then(async (r) => {
-        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `comparison failed (${r.status})`);
+      const polyId = vs.polygon && vs.polygon.id;
+      entry.promise = fetch(`/api/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}${polyParam()}`).then(async (r) => {
+        if (!r.ok) {
+          const e = new Error((await r.json().catch(() => ({}))).detail || `comparison failed (${r.status})`);
+          e.polygonProblem = r.headers.get("X-Polygon-Problem");      // the polygon, not the maps, is the cause
+          throw e;
+        }
         return r.json();
-      }).then((data) => { entry.data = data; }, (e) => { entry.error = e.message; })
-        .finally(() => { entry.pending = false; entry.promise = null; });
+      }).then((data) => { entry.data = data; }, (e) => {
+        entry.error = e.message;
+        if (e.polygonProblem && polyId && vs.polygon && vs.polygon.id === polyId) rejectPolygon(`${vs.polygon.name}: ${e.message}`);
+      }).finally(() => { entry.pending = false; entry.promise = null; });
     }
     renderCompare();
     if (entry.promise) await entry.promise;
@@ -1656,8 +1674,9 @@
   }
   function clearPolygon() {
     polySeq++; vs.polygon = null; renderPolygon();
-    if (viewer.open && vs.data) loadStats();      // back to whole-map statistics
+    if (viewer.open && vs.data) { loadStats(); refreshCompare(); }      // back to whole-map statistics
   }
+  function refreshCompare() { if (cmp.tab === "compare") loadCompare(); }      // the compare cache keys on the polygon
   function rejectPolygon(error) { clearPolygon(); renderPolygon({ error }); }
   function overlapsLoadedMaps(geojson) {      // cheap pre-check on the bounds the viewer already holds: [[s, w], [n, e]]
     let w = Infinity, e = -Infinity, s = Infinity, n = -Infinity;      // plain loop: a 5 MB polygon has too many vertices to spread
@@ -1680,7 +1699,7 @@
       vs.polygon = { id: res.id, name: res.name, geojson: res.geojson, area_m2: res.area_m2, judged: false };
       renderPolygon({ warnings: res.warnings });
       fitPolygon();
-      loadStats();
+      loadStats(); refreshCompare();
     } catch (e) { fail(`${file.name}: ${e.message}`); }
   }
   $("poly-load").addEventListener("click", () => $("poly-file").click());
