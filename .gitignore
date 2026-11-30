@@ -16,6 +16,7 @@ env/
 .vscode/
 .claude/
 prd/
+prds/
 plans/
 data/jobs
 data/ui_settings.json
