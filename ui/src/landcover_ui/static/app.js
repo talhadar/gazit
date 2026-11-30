@@ -522,6 +522,7 @@
     try {
       const s = await (await fetch("/api/settings")).json();
       defaultOutput = s.default_output_parent || "";
+      fb.bucket = s.s3_bucket || null;
       const input = $("in-output-dir");
       if (!input.value.trim()) input.value = s.last_output_parent || defaultOutput;   // never clobber what was typed
     } catch (_) { /* no settings: the field stays empty and submits as default */ }
@@ -535,7 +536,7 @@
   });
 
   // ------------------------------------------------------------------ folder browser dialog (local clients only)
-  const fb = { cur: null, parent: null, seq: 0, opener: null };
+  const fb = { cur: null, parent: null, seq: 0, opener: null, place: "local", bucket: null, s3Prefix: "" };
   const fbEl = $("fb");
   async function fbLoad(path) {
     const seq = ++fb.seq;
@@ -578,6 +579,53 @@
     list.scrollTop = 0;
     return data;
   }
+  async function fbLoadS3(prefix) {
+    const seq = ++fb.seq;
+    let r, data = null;
+    try { r = await fetch(`/api/s3/dirs?prefix=${encodeURIComponent(prefix || "")}`); data = await r.json(); }
+    catch (_) { if (seq === fb.seq) fbError("Could not reach the server."); return null; }
+    if (seq !== fb.seq) return null;
+    if (r.status === 403) { fbClose(); setPickerMode(false); toast("Folder browsing is only available on the server machine."); return null; }
+    if (!r.ok) { fbError((data && data.detail) || `request failed (${r.status})`); return null; }
+    fb.cur = data.uri; fb.s3Prefix = data.prefix; fb.parent = data.parent;
+    $("fb-path").textContent = data.uri; $("fb-path").title = data.uri;
+    $("fb-use").disabled = !!data.error;
+    fbError(data.error || "");
+    $("fb-short").replaceChildren();
+    const rows = [];
+    if (data.parent !== null) {
+      const li = el("li"); const b = el("button", "fb-row up", "..  parent folder");
+      b.type = "button"; b.addEventListener("click", () => fbLoadS3(data.parent));
+      li.append(b); rows.push(li);
+    }
+    data.dirs.forEach((name) => {
+      const li = el("li"); const b = el("button", "fb-row");
+      const ic = el("i", "fb-ico"); ic.setAttribute("aria-hidden", "true");
+      b.append(ic, el("span", null, name)); b.type = "button";
+      b.addEventListener("click", () => fbLoadS3(data.prefix ? `${data.prefix}/${name}` : name));
+      li.append(b); rows.push(li);
+    });
+    if (!data.dirs.length && !data.error) rows.push(el("li", "fb-empty", "No folders here. Use this one, or make a new folder."));
+    $("fb-list").replaceChildren(...rows);
+    $("fb-list").scrollTop = 0;
+    return data;
+  }
+  function fbSetPlace(place) {
+    fb.place = place;
+    for (const [id, p] of [["fb-pl-local", "local"], ["fb-pl-s3", "s3"]]) {
+      $(id).classList.toggle("on", p === place); $(id).setAttribute("aria-selected", String(p === place));
+    }
+    fbNewClose();
+    $("fb-short").hidden = place === "s3";
+  }
+  async function fbSwitch(place) {
+    if (place === fb.place) return;
+    fbSetPlace(place);
+    if (place === "s3") await fbLoadS3("");
+    else await fbLoad(null);
+  }
+  $("fb-pl-local").addEventListener("click", () => fbSwitch("local"));
+  $("fb-pl-s3").addEventListener("click", () => fbSwitch("s3"));
   function fbError(msg) { const e = $("fb-err"); e.textContent = msg; e.hidden = !msg; }
   function fbNewError(msg) { const e = $("fb-new-err"); e.textContent = msg; e.hidden = !msg; }
   function fbNewClose() { $("fb-new").hidden = true; $("fb-mk").hidden = false; fbNewError(""); $("fb-new-name").value = ""; }
@@ -592,8 +640,13 @@
     fb.opener = $("btn-output-browse");
     const typed = $("in-output-dir").value.trim();
     fbEl.hidden = false; fbNewClose();
-    let d = typed ? await fbLoad(typed) : null;
-    if (!d && !fbEl.hidden) d = await fbLoad(null);        // typed path was relative or unusable: start at home
+    $("fb-places").hidden = !fb.bucket;
+    const m = fb.bucket && /^s3:\/\/([^/]+)\/?(.*)$/.exec(typed);
+    fbSetPlace(m && m[1] === fb.bucket ? "s3" : "local");
+    let d = null;
+    if (fb.place === "s3") d = await fbLoadS3(m[2].replace(/\/+$/, ""));
+    else d = typed && !typed.startsWith("s3://") ? await fbLoad(typed) : null;
+    if (!d && !fbEl.hidden) d = await (fb.place === "s3" ? fbLoadS3("") : fbLoad(null));   // typed path was relative or unusable: start at home
     if (d && typed && d.error) { /* the field's folder does not exist yet: the dialog shows why, user can go up */ }
     $("fb-use").focus();
   }
@@ -623,9 +676,15 @@
     e.preventDefault();
     fbNewError("");
     try {
-      const r = await postJSON("/api/fs/mkdir", { parent: fb.cur, name: $("fb-new-name").value });
-      fbNewClose();
-      await fbLoad(r.path);
+      if (fb.place === "s3") {
+        const r = await postJSON("/api/s3/mkdir", { prefix: fb.s3Prefix, name: $("fb-new-name").value });
+        fbNewClose();
+        await fbLoadS3(r.prefix);          // an implicit prefix: it shows as empty until results land in it
+      } else {
+        const r = await postJSON("/api/fs/mkdir", { parent: fb.cur, name: $("fb-new-name").value });
+        fbNewClose();
+        await fbLoad(r.path);
+      }
     } catch (err) { fbNewError(err.message); }
   });
   document.addEventListener("keydown", (e) => {
@@ -644,7 +703,7 @@
       const r = await fetch("/api/fs/dirs?path=" + encodeURIComponent(defaultOutput || ""));
       state.localClient = r.ok;
       setPickerMode(r.ok);
-      document.querySelectorAll(".job-path .btn-mini:last-child").forEach((b) => { b.hidden = !r.ok; });
+      document.querySelectorAll(".job-path .btn-mini:last-child:not([data-s3])").forEach((b) => { b.hidden = !r.ok; });
     } catch (_) { setPickerMode(false); }
   }
 
@@ -788,17 +847,20 @@
     return v;
   }
 
-  async function copyPath(v) {
-    const path = v.data.output_dir;
-    if (!path) return;
-    try { await navigator.clipboard.writeText(path); }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; }
     catch (_) {                          // clipboard API needs a secure context: fall back to a hidden textarea
-      const t = el("textarea"); t.value = path; t.style.cssText = "position:fixed;opacity:0";
+      const t = el("textarea"); t.value = text; t.style.cssText = "position:fixed;opacity:0";
       document.body.append(t); t.select();
       let ok = false; try { ok = document.execCommand("copy"); } catch (_e) { /* blocked */ }
       t.remove();
-      if (!ok) { toast("Could not copy. Select the path and copy it by hand."); return; }
+      if (!ok) toast("Could not copy. Select the text and copy it by hand.");
+      return ok;
     }
+  }
+  async function copyPath(v) {
+    const path = v.data.output_dir;
+    if (!path || !(await copyText(path))) return;
     v.copy.textContent = "Copied"; clearTimeout(v.copyTimer);
     v.copyTimer = setTimeout(() => { v.copy.textContent = "Copy"; }, 1600);
   }
@@ -806,8 +868,12 @@
   async function revealFolder(v) {
     const r = await fetch(`/api/jobs/${encodeURIComponent(v.data.id)}/reveal`, { method: "POST" }).catch(() => null);
     if (!r) { toast("Server unreachable."); return; }
-    if (r.ok) return;
-    if (r.status === 403) { state.localClient = false; document.querySelectorAll(".job-path .btn-mini:last-child").forEach((b) => { b.hidden = true; }); toast("Show in folder is only available on the server machine."); return; }
+    if (r.ok) {
+      let d = null; try { d = await r.json(); } catch (_) { /* no body */ }
+      if (d && d.opened === false && d.uri) { await copyText(d.uri); toast(`S3 results are not on this machine. Copied ${d.uri}`); }
+      return;
+    }
+    if (r.status === 403) { state.localClient = false; document.querySelectorAll(".job-path .btn-mini:last-child:not([data-s3])").forEach((b) => { b.hidden = true; }); toast("Show in folder is only available on the server machine."); return; }
     if (r.status === 404) { v.outdir.classList.add("missing"); toast("folder not found"); pollJobs(); return; }
     let d = null; try { d = await r.json(); } catch (_) { /* no body */ }
     toast((d && d.detail) || `request failed (${r.status})`);
@@ -837,7 +903,11 @@
     v.outdir.title = j.output_dir || "";
     v.pathRow.classList.toggle("empty", !j.output_dir);
     v.copy.hidden = !j.output_dir;
-    v.reveal.hidden = !j.output_dir || !state.localClient;
+    const onS3 = !!j.output_dir && j.output_dir.startsWith("s3://");
+    v.reveal.textContent = onS3 ? "Copy S3 URI" : "Show in folder";
+    v.reveal.title = onS3 ? "Copy the s3:// location of the results" : "Open the results folder in your file manager";
+    v.reveal.toggleAttribute("data-s3", onS3);
+    v.reveal.hidden = !j.output_dir || (!onS3 && !state.localClient);
     v.li.title = j.output_dir || "";
     v.li.querySelector(".strip").replaceChildren(...months.map((m) => {
       const i = el("i"); i.dataset.s = m.status; if (m.attention) i.dataset.attn = "1";

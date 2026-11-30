@@ -25,7 +25,7 @@ from . import settings
 from . import classmap
 from . import compare
 from . import export
-from . import fsbrowse
+from . import fsbrowse, s3browse
 from . import pairing
 from . import picker
 from . import places
@@ -255,7 +255,11 @@ def create_app(services: Services | None = None) -> FastAPI:
     def get_settings():
         """The last custom results folder (or null) and the default location the form shows."""
         return {"last_output_parent": settings.read_last_output_parent(_settings_path()),
-                "default_output_parent": _default_location()}
+                "default_output_parent": _default_location(), "s3_bucket": _s3_bucket()}
+
+    def _s3_bucket() -> str | None:
+        from landcover.paths import storage
+        return s3browse.configured_bucket(storage())
 
     # ------------------------------------------------------------------ folder browser (local clients only)
     def _local_only(request: Request) -> None:
@@ -277,6 +281,27 @@ def create_app(services: Services | None = None) -> FastAPI:
         body = _json_body(await request.json())
         try:
             return {"path": fsbrowse.make_dir(body.get("parent"), body.get("name"))}
+        except fsbrowse.FsError as e:
+            raise HTTPException(e.status, e.message)
+
+    @app.get("/api/s3/dirs")
+    def s3_dirs(request: Request, prefix: str | None = None):
+        """Child prefixes of ``prefix`` in the configured bucket. A listing failure comes back as ``error``."""
+        _local_only(request)
+        from landcover.paths import storage
+        try:
+            return s3browse.list_prefixes(storage(), prefix)
+        except fsbrowse.FsError as e:
+            raise HTTPException(e.status, e.message)
+
+    @app.post("/api/s3/mkdir")
+    async def s3_mkdir(request: Request):
+        """'New folder' on S3: validates the name and returns the implicit prefix; nothing is written."""
+        _local_only(request)
+        body = _json_body(await request.json())
+        from landcover.paths import storage
+        try:
+            return s3browse.new_prefix(storage(), body.get("prefix"), body.get("name"))
         except fsbrowse.FsError as e:
             raise HTTPException(e.status, e.message)
 
@@ -368,17 +393,20 @@ def create_app(services: Services | None = None) -> FastAPI:
 
     @app.post("/api/jobs/{job_id}/reveal")
     def job_reveal(job_id: str, request: Request):
-        """Open the job's stored results folder in the OS file manager. Takes no path from the client."""
+        """Local results: open the stored folder in the OS file manager (this machine only; no client path is used).
+        S3 results: nothing to open, so return the ``s3://`` URI for the client to show or copy."""
+        out_ref = svc.get().store.results_dir(_job_or_404(job_id))
+        out = out_ref.local_path()
+        if out is None:
+            return {"ok": True, "opened": False, "path": out_ref.uri, "uri": out_ref.uri}
         _local_only(request)
-        s = svc.get()
-        out = _results_path(_job_or_404(job_id))
         if not out.is_dir():
             raise HTTPException(404, "folder not found")
         try:
             fsbrowse.open_in_file_manager(out)
         except fsbrowse.FsError as e:
             raise HTTPException(e.status, e.message)
-        return {"ok": True, "path": str(out)}
+        return {"ok": True, "opened": True, "path": str(out)}
 
     @app.post("/api/jobs/{job_id}/cancel")
     def job_cancel(job_id: str):
