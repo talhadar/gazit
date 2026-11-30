@@ -943,13 +943,16 @@
     if (!v.details.open) return;
     const id = v.data.id;
     try {
-      const r = await (await fetch(`/api/jobs/${encodeURIComponent(id)}/log?offset=${v.offset}`)).json();
+      const resp = await fetch(`/api/jobs/${encodeURIComponent(id)}/log?offset=${v.offset}`);
+      if (resp.status === 404) return; // job is gone (deleted/cleaned up): stop polling its log
+      if (!resp.ok) throw new Error(`log ${resp.status}`);
+      const r = await resp.json();
       if (r.text) {
         const stick = v.log.scrollTop + v.log.clientHeight >= v.log.scrollHeight - 24;
         v.log.append(document.createTextNode(r.text));
         if (stick || v.offset === 0) v.log.scrollTop = v.log.scrollHeight;
       }
-      v.offset = r.offset;
+      if (Number.isInteger(r.offset)) v.offset = r.offset;
     } catch (_) { /* transient: try again */ }
     v.head.lastChild.textContent = ACTIVE.has(v.data.status) ? "● live" : "";
     // live jobs stream fast; finished ones are re-read slowly so a resume started elsewhere still shows up

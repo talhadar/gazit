@@ -17,3 +17,8 @@ env/
 .claude/
 prd/
 plans/
+data/jobs
+data/ui_settings.json
+data/scenes/
+data/land/
+data/.cache/

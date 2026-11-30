@@ -1,0 +1,28 @@
+# Storage config for the local MinIO (docker, minio-stack). Select it with `--storage PATH` or
+# LANDCOVER_STORAGE. Credentials go in .env (LANDCOVER_S3_ACCESS_KEY / LANDCOVER_S3_SECRET_KEY),
+# never in this file. The S3 API is on :9000 (:9001 is only the web console).
+backends:
+  cloud:
+    type: s3
+    bucket: orbit-stone-dev-s3-105673693783-il-central-1-an
+    prefix: landcover
+    endpoint_url: http://localhost:9000
+    region: us-east-1
+  disk:
+    type: local
+    root: ../data                # relative to this file
+
+artifacts:
+  scenes: cloud
+  composites: cloud
+  labels: disk
+  samples: disk
+  v2_samples: cloud
+  runs: disk
+  predictions: cloud
+  jobs: cloud
+  overture: disk
+  land: disk
+
+cache_root: ../data/.cache/landcover
+cache_max_gb: 50

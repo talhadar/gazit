@@ -1,4 +1,5 @@
 {
+  "manifest_version": 2,
   "kind": "builtup_stage2",
   "backend": "lightgbm",
   "model_file": "model.txt",
@@ -83,7 +84,7 @@
     "building": 4,
     "other_human_made": 5
   },
-  "parent_run": "runs/v2_20261110T071335_14aeb84c",
+  "parent_run": "v2_20261110T071335_14aeb84c",
   "parent_run_name": "v2_20261110T071335_14aeb84c",
   "parent_config_hash": "14aeb84c9f43ce5a",
   "overture_release": "2026-10-21.0",
