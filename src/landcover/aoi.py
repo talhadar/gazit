@@ -136,9 +136,12 @@ def parse_aoi(obj: dict) -> Aoi:
     return Aoi(union, warnings)
 
 
-def load_aoi(path: Path) -> Aoi:
+def load_aoi(path: "Path | str") -> Aoi:
+    """Read an AOI GeoJSON from a local path or an ``s3://`` URI."""
+    from .paths import location
     try:
-        obj = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        with location(path).read() as p:
+            obj = json.loads(p.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as e:
         raise AoiError(f"{path}: not valid JSON ({e})")
     return parse_aoi(obj)

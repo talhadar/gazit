@@ -20,9 +20,9 @@ from pathlib import Path
 import numpy as np
 import rasterio
 
-from .config import Config
+from .config import Config, _same_location
 from .labels import build_labels, combine, grid_from_raster, map_codes, rasterize_hand_labels, source_mapping
-from .paths import label_codes_path, prediction_path
+from .paths import label_codes_path, location, prediction_path
 from .runs import resolve_run, run_id
 from .storage import Ref
 
@@ -118,11 +118,11 @@ def merge_cms(items: list[list]) -> np.ndarray:
 
 def load_test_polygons(path: Path, cfg: Config) -> list[tuple[dict, int, int]]:
     """(WGS84 geometry, id, class id) per feature; property ``class`` is a class name."""
-    if cfg.hand_labels.path is not None and Path(path).resolve() == Path(cfg.hand_labels.path).resolve():
+    if cfg.hand_labels.path is not None and _same_location(path, cfg.hand_labels.path):
         raise ValueError("test set must not be the training hand-label file")
     by_name = {v: k for k, v in cfg.classes.names.items()}
     out, seen = [], set()
-    for i, f in enumerate(json.loads(Path(path).read_text()).get("features", [])):
+    for i, f in enumerate(json.loads(location(path).read_text()).get("features", [])):
         props = f.get("properties") or {}
         tid, cls = props.get("id"), props.get("class")
         if not isinstance(tid, int) or isinstance(tid, bool) or tid <= 0:
@@ -269,7 +269,7 @@ def evaluate(tiles: list[str], year: int, cfg: Config, run: "Ref | str | Path") 
     if bad:
         log.warning("evaluating non-held-out tiles %s (they may have been used in training)", sorted(bad))
     ts = cfg.evaluation.test_set
-    if ts is not None and not Path(ts).exists():
+    if ts is not None and not location(ts).exists():
         raise FileNotFoundError(f"evaluation.test_set {ts} does not exist")
     polys = load_test_polygons(ts, cfg) if ts is not None else None
     if polys is None:
@@ -284,7 +284,7 @@ def evaluate(tiles: list[str], year: int, cfg: Config, run: "Ref | str | Path") 
     names = [cfg.classes.names[k] for k in sorted(cfg.classes.names)]
     report = {"run": rid, "year": year, "tiles": tiles, "config_hash": cfg.hash(),
               "classes": {int(k): v for k, v in cfg.classes.names.items()},
-              "test_set": Path(str(ts)).name if ts else None,  # a name, never a filesystem path
+              "test_set": str(ts).rstrip("/").rsplit("/", 1)[-1] if ts else None,  # a name, never a filesystem path
               "per_tile": per_tile, "aggregate": aggregate(per_tile, n)}
     out = run / "evaluation"
     (out / "report.json").write_text(json.dumps(report, indent=2))

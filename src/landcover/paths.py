@@ -9,7 +9,7 @@ from pathlib import Path
 
 from dotenv import find_dotenv, load_dotenv
 
-from .storage import STORAGE_ENV, Ref, StorageConfig, load_storage
+from .storage import STORAGE_ENV, Ref, StorageConfig, as_ref, load_storage
 
 
 @lru_cache(maxsize=8)
@@ -27,6 +27,11 @@ def storage() -> StorageConfig:
         return load_storage()  # raises StorageNotConfigured with the helpful message
     p = Path(path).expanduser()
     return _load(str(p), p.stat().st_mtime_ns if p.is_file() else 0)
+
+
+def location(loc: "Ref | str | Path") -> Ref:
+    """A user-supplied input location (local path, ``file://`` or ``s3://`` URI) as a Ref."""
+    return as_ref(loc, storage())
 
 
 def artifact(kind: str, key: str = "") -> Ref:

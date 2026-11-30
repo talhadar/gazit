@@ -73,7 +73,7 @@ class Features(_Strict):
 class Evaluation(_Strict):
     """Independent test-set hook (kept for a future hand-labelled set; none is produced in this scope).
     Never affects label or sample fingerprints."""
-    test_set: Path | None = None
+    test_set: str | None = None  # local path or s3:// URI
 
 
 class Prediction(_Strict):

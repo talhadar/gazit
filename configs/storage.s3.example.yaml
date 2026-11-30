@@ -1,0 +1,34 @@
+# Example storage.yaml with artifacts on S3. Copy it, adjust, and select it with
+# `--storage PATH` or LANDCOVER_STORAGE. Credentials never go in this file: use
+# LANDCOVER_S3_ACCESS_KEY / LANDCOVER_S3_SECRET_KEY (env or .env), a named `profile`, or the
+# default boto3 chain (e.g. an IAM role).
+#
+# The bucket must support conditional writes (If-None-Match): run ids are claimed with them, and
+# allocation fails loudly otherwise.
+backends:
+  cloud:
+    type: s3
+    bucket: my-landcover-bucket
+    prefix: landcover            # everything lives under s3://my-landcover-bucket/landcover/
+    # endpoint_url: https://s3.example.com   # for S3-compatible stores
+    # region: eu-central-1
+    # profile: landcover         # a profile *name* only
+  disk:
+    type: local
+    root: ./data                 # relative to this file
+
+# kind -> backend (optionally {backend: ..., path: sub/path}). Every kind must be listed.
+artifacts:
+  scenes: cloud
+  composites: cloud
+  labels: cloud
+  samples: cloud
+  v2_samples: cloud
+  runs: cloud
+  predictions: cloud
+  jobs: disk                     # per-kind mix: job folders stay on this machine
+  overture: disk
+  land: disk
+
+cache_root: ./.cache/landcover   # local cache of S3 reads (and raw band downloads)
+cache_max_gb: 50

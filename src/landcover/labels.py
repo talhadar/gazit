@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
@@ -26,7 +27,7 @@ from scipy.ndimage import distance_transform_edt
 
 from .config import Config
 from .storage import Ref
-from .paths import composite_path, hand_label_path, label_codes_path, label_path
+from .paths import location, composite_path, hand_label_path, label_codes_path, label_path
 
 log = logging.getLogger("landcover.labels")
 
@@ -35,7 +36,7 @@ WORLDCOVER_URL = ("https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/202
 # Impact Observatory / Esri 10 m LULC (nine-class), one file per UTM zone + latitude band (e.g. 36R),
 # hosted on Microsoft Planetary Computer storage. Reads need a free anonymous SAS token, fetched below.
 # Override with LANDCOVER_ESRI_URL (http(s) or local path template with {zone_band}, {year}, {next_year});
-# an override is used as given (no token appended).
+# an override is used as given (no token appended); it may also be an s3:// template.
 ESRI_URL = ("https://ai4edataeuwest.blob.core.windows.net/io-lulc/nine-class/"
             "{zone_band}_{year}0101-{next_year}0101.tif")
 ESRI_TOKEN_URL = "https://planetarycomputer.microsoft.com/api/sas/v1/token/io-lulc-9-class"
@@ -83,11 +84,22 @@ class LabelSource(Protocol):
         """uint8 array of original codes on `grid`; 0 where the source has no data."""
 
 
+@contextmanager
+def _open_raster(url: str):
+    """Open a raster by URL; ``s3://`` locations go through the storage layer (credentials + cache)."""
+    if url.startswith("s3://"):
+        with location(url).read() as p, rasterio.open(p) as src:
+            yield src
+    else:
+        with rasterio.open(url) as src:
+            yield src
+
+
 def read_aligned(urls: list[str], grid: Grid) -> np.ndarray:
     """Nearest-neighbour resample categorical rasters onto the grid; later files only fill gaps."""
     out = np.zeros(grid.shape, dtype=np.uint8)
     for url in urls:
-        with rasterio.open(url) as src:
+        with _open_raster(url) as src:
             tmp = np.zeros(grid.shape, dtype=np.uint8)
             reproject(rasterio.band(src, 1), tmp, dst_transform=grid.transform, dst_crs=grid.crs,
                       resampling=Resampling.nearest, src_nodata=0 if src.nodata is None else src.nodata, dst_nodata=0)
@@ -153,10 +165,10 @@ def combine(codes: dict[str, np.ndarray], cfg: Config) -> np.ndarray:
     return label
 
 
-def load_hand_polygons(path: Path, cfg: Config) -> list[tuple[dict, int, int]]:
+def load_hand_polygons(path: "Path | str", cfg: Config) -> list[tuple[dict, int, int]]:
     """(WGS84 geometry, hand id, class id) per feature of a GeoJSON file; validated."""
     by_name = {v: k for k, v in cfg.classes.names.items()}
-    feats = json.loads(Path(path).read_text()).get("features", [])
+    feats = json.loads(location(path).read_text()).get("features", [])
     out, seen = [], set()
     for i, f in enumerate(feats):
         props = f.get("properties") or {}
@@ -214,12 +226,17 @@ def exclude_context_trees(label: np.ndarray, codes: dict[str, np.ndarray], prote
     return out
 
 
-def inputs_hash(cfg: Config, hand_file: Path | None) -> str:
+def _file_digest(loc: "Path | str") -> str:
+    with location(loc).read() as p:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def inputs_hash(cfg: Config, hand_file: "Path | str | None") -> str:
     """Fingerprint of everything besides the base sources that shapes the label raster."""
     payload = {"classes": cfg.classes.model_dump(mode="json"),
                "hand_labels": cfg.hand_labels.model_dump(mode="json"),
                "agri_context": cfg.agri_context.model_dump(mode="json"),
-               "hand_file": hashlib.sha256(Path(hand_file).read_bytes()).hexdigest() if hand_file else None}
+               "hand_file": _file_digest(hand_file) if hand_file else None}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -251,7 +268,7 @@ def build_labels(tile: str, year: int, cfg: Config, sources: list[LabelSource] |
     """
     out, codes_out, hand_out = label_path(tile, year), label_codes_path(tile, year), hand_label_path(tile, year)
     hand_file = cfg.hand_labels.path
-    if hand_file is not None and not Path(hand_file).exists():
+    if hand_file is not None and not location(hand_file).exists():
         raise FileNotFoundError(f"hand_labels.path {hand_file} does not exist")
     fp = inputs_hash(cfg, hand_file)
     if not force and out.exists() and codes_out.exists() and hand_out.exists() and _stored_hash(out) == fp:

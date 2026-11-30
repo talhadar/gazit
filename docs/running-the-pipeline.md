@@ -33,6 +33,11 @@ downloads go to the always-local cache area. Trained runs are stored under the `
 `--baseline`, `--parent-run`) pass its **run id** (e.g. `20260101T120000_ab12cd34`) or a full URI
 (`s3://bucket/runs/<id>`). `LANDCOVER_DATA`, `LANDCOVER_V2_SAMPLES` and `LANDCOVER_RUNS` no longer exist.
 
+**S3:** `configs/storage.s3.example.yaml` places artifacts on S3 (any mix per kind is allowed, e.g. runs on
+S3 and predictions local). Reads go through a local cache that is revalidated against the object's ETag, so a
+stage re-run with `--force` on another machine is picked up automatically. Path inputs (`--area`,
+`hand_labels.path`, `evaluation.test_set`, a `LANDCOVER_ESRI_URL` template) accept local paths or `s3://` URIs.
+
 **Run ids** are claimed atomically with a put-if-absent marker object (`<run>/.claim`), so concurrent
 trainings never share a run (collisions get a `_1`, `_2`, ... suffix). The storage backend must support
 conditional writes; allocation fails loudly otherwise. A run's `manifest.json` is written last, and

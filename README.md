@@ -83,6 +83,8 @@ LANDCOVER_S3_SECRET_KEY=...
 
 **מיקומים:** הנתונים נשמרים לפי `storage.yaml` (‏`--storage` או `LANDCOVER_STORAGE`; בלי זה הפקודות נכשלות מיד) הריצות תחת סוג ה-`runs` והתחזיות תחת `predictions/<run_id>/`; בכל פקודה ריצה מצוינת במזהה (run id) או ב-URI מלא. המשתנים `LANDCOVER_DATA`, `LANDCOVER_V2_SAMPLES` ו-`LANDCOVER_RUNS` הוסרו.
 
+**S3:** דוגמה ל-`storage.yaml` עם ארטיפקטים ב-S3 נמצאת ב-`configs/storage.s3.example.yaml` (אפשר לערבב מיקומים לפי סוג). קלטי נתיב (`--area`, `hand_labels.path`, `evaluation.test_set`, תבנית `LANDCOVER_ESRI_URL`) מקבלים גם URI מסוג `s3://`.
+
 כל הפקודות מורצות מתיקיית השורש כ-`uv run landcover <שלב> -c configs/v1.yaml ...`.
 **כל שלב אידמפוטנטי:** הרצה חוזרת מדלגת על פלטים שכבר קיימים, וריצה שנקטעה ממשיכה מהמקום שבו נעצרה.
 

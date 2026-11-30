@@ -17,6 +17,7 @@ import pyarrow.parquet as pq
 
 from landcover.backends import get_backend
 from landcover.config import Config
+from landcover.paths import location
 from landcover.train import Dataset, class_metrics, compare_runs, cross_validate, tune
 
 from .builtup_config import BuiltupConfig
@@ -110,7 +111,7 @@ def _train_stage2(year: int, cfg: Config, bcfg: BuiltupConfig, parent_run: "Ref 
     parent_ref, parent = check_parent(parent_run)
     backend = get_backend(cfg.model.backend)
     ts = bcfg.evaluation.test_set
-    if ts is not None and not Path(ts).exists():
+    if ts is not None and not location(ts).exists():
         raise FileNotFoundError(f"evaluation.test_set {ts} does not exist")
     ds, hold = load_stage2_dataset(samples, bcfg, cfg)
     if set(np.unique(ds.y)) != set(CLASS_NAMES):
@@ -166,7 +167,7 @@ def _train_stage2(year: int, cfg: Config, bcfg: BuiltupConfig, parent_run: "Ref 
             feature_groups=list(bcfg.features.groups),
             config_hash=cfg.hash(), year=year, train_tiles=train_tiles,
             holdout_tiles=sorted(set(hold.tiles)) if hold is not None else [],
-            test_set=Path(str(ts)).name if ts is not None else None,  # a name, never a filesystem path
+            test_set=str(ts).rstrip("/").rsplit("/", 1)[-1] if ts is not None else None,  # a name, never a filesystem path
             sample_table=samples.name, n_samples=int(len(ds.y)), n_rounds=rounds,
             params=params, tuned=trials is not None,
             versions={backend.name: backend.version(), "numpy": np.__version__,

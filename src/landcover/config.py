@@ -80,7 +80,7 @@ class HandLabels(_Strict):
     Each feature needs integer ``id`` (> 0, unique) and string ``kind`` (a key of ``kinds``).
     Where polygons overlap, the later feature wins.
     """
-    path: Path | None = None  # None disables hand labels
+    path: str | None = None  # local path or s3:// URI; None disables hand labels
     kinds: dict[str, str] = {"greenhouse": "agricultural", "orchard": "agricultural"}
 
 
@@ -159,7 +159,7 @@ class Model(_Strict):
 class Evaluation(_Strict):
     """Independent hand-checked test set (GeoJSON, WGS84): features need a positive integer ``id``
     and a ``class`` property naming a class. Must not be the training hand-label file."""
-    test_set: Path | None = None  # None: only the WorldCover/Esri-derived metrics are reported
+    test_set: str | None = None  # local path or s3:// URI. None: only the WorldCover/Esri-derived metrics are reported
 
 
 class Config(_Strict):
@@ -188,7 +188,7 @@ class Config(_Strict):
         if bad:
             raise ValueError(f"hand_labels/agri_context reference unknown classes: {sorted(bad)}")
         ts, hl = self.evaluation.test_set, self.hand_labels.path
-        if ts is not None and hl is not None and Path(ts).resolve() == Path(hl).resolve():
+        if ts is not None and hl is not None and _same_location(ts, hl):
             raise ValueError("evaluation.test_set must differ from hand_labels.path (independence)")
         return self
 
@@ -197,6 +197,13 @@ class Config(_Strict):
         # evaluation settings do not influence the trained model, so they stay out of the hash
         payload = json.dumps(self.model_dump(mode="json", exclude={"evaluation"}), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+def _same_location(a: str | Path, b: str | Path) -> bool:
+    a, b = str(a), str(b)
+    if a.startswith("s3://") or b.startswith("s3://"):
+        return a.rstrip("/") == b.rstrip("/")
+    return Path(a).resolve() == Path(b).resolve()
 
 
 def load_config(path: str | Path) -> Config:

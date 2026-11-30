@@ -78,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("mosaic", help=MOSAIC_HELP, description=MOSAIC_HELP)
     sp.add_argument("--config", "-c", type=Path, required=True, help="YAML config file")
     sp.add_argument("--storage", type=Path, help="storage.yaml (default: $LANDCOVER_STORAGE)")
-    sp.add_argument("--area", type=Path, required=True, help="GeoJSON file with the area of interest")
+    sp.add_argument("--area", required=True, help="GeoJSON file (path or s3:// URI) with the area of interest")
     sp.add_argument("--from", dest="date_from", required=True, metavar="DATE", help="from-date, YYYY-MM[-DD]")
     sp.add_argument("--to", dest="date_to", required=True, metavar="DATE", help="to-date, YYYY-MM[-DD]")
     sp.add_argument("--name", help="area name (made folder-safe)")
