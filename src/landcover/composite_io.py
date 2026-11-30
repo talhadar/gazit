@@ -43,8 +43,7 @@ def free_month_composites(tiles: list[str], year: int, month: int) -> list[tuple
             if info is not None and tif.delete():
                 freed.append((tif, info.size, "deleted"))
             continue
-        cache = getattr(tif.backend, "cache", None)
-        size = cache.drop(tif.backend, tif._full) if cache is not None else 0
+        size = tif.evict()
         if size:
             freed.append((tif, size, "evicted"))
     return freed

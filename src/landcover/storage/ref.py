@@ -187,6 +187,12 @@ class Ref:
         """Delete this object. False if it did not exist."""
         return self.backend.delete(self._full)
 
+    def evict(self) -> int:
+        """Drop this object's local cache copy (the stored object is untouched). Returns bytes freed; 0 if
+        there was none, it is in use, or the backend has no cache."""
+        cache = getattr(self.backend, "cache", None)
+        return cache.drop(self.backend, self._full) if cache is not None else 0
+
 
 def _client(spec: S3BackendSpec) -> Any:
     return make_s3_client(profile=spec.profile, endpoint_url=spec.endpoint_url, region=spec.region)
