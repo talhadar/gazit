@@ -291,7 +291,7 @@ def test_unaligned_tile_is_rejected(tmp_path):
 
 def test_download_only_requests_missing_tile_months():
     grid = (GridTile("T1", EPSG, box(33.0, 31.0, 34.0, 32.0)),)
-    plan = build_plan(Aoi(AOI), "2024-01", "2024-03", grid=grid,
+    plan = build_plan(Aoi(AOI), "2024-03", 1, start="2024-01", grid=grid,
                       is_cached=lambda t, y, m: m == 2)
     calls = []
     n = download_missing(plan, None, "prof", runner=lambda tiles, y, months, prof: calls.append((tiles, y, months, prof)))
@@ -302,7 +302,7 @@ def test_download_only_requests_missing_tile_months():
 def test_download_skips_future_and_cached():
     grid = (GridTile("T1", EPSG, box(33.0, 31.0, 34.0, 32.0)),)
     from datetime import date
-    plan = build_plan(Aoi(AOI), "2024-01", "2024-03", grid=grid, today=date(2024, 2, 10),
+    plan = build_plan(Aoi(AOI), "2024-03", 1, start="2024-01", grid=grid, today=date(2024, 2, 10),
                       is_cached=lambda t, y, m: m == 1)
     calls = []
     download_missing(plan, None, runner=lambda *a: calls.append(a))

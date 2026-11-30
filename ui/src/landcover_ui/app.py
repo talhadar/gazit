@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from landcover.storage import Ref, read_all
-from landcover.aoi import GRID_PATH, MONTHS_MODES, AoiError, build_plan, parse_aoi
+from landcover.aoi import GRID_PATH, AoiError, build_plan, parse_aoi
 
 from . import settings
 from . import classmap
@@ -178,13 +178,10 @@ def create_app(services: Services | None = None) -> FastAPI:
         aoi = parse_aoi(_json_body(obj) if isinstance(obj, dict) else {"type": "_invalid"})
         return {"aoi": aoi.geojson(), "bbox": list(aoi.geometry.bounds), "warnings": aoi.warnings}
 
-    def _months_mode(body: dict) -> str:
-        mode = body.get("months_mode")
-        if mode is None:
-            return "range"
-        if mode not in MONTHS_MODES:
-            raise HTTPException(422, f"unknown months_mode {mode!r}; use 'range' or 'endpoints'")
-        return mode
+    def _plan_for(aoi, body: dict) -> dict:
+        # Bridge until the API takes end/every_months (issue #18): the date fields map onto start/end.
+        return build_plan(aoi, body["date_to"], body.get("every_months", 1), start=body["date_from"],
+                          name=body.get("name") or None)
 
     @app.post("/api/plan")
     async def plan(request: Request):
@@ -195,8 +192,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         if not body.get("date_from") or not body.get("date_to"):
             raise AoiError("pick a from-date and a to-date")
         aoi = parse_aoi(body["aoi"])
-        p = build_plan(aoi, body["date_from"], body["date_to"], body.get("name") or None,
-                       months_mode=_months_mode(body))
+        p = _plan_for(aoi, body)
         p["needs_confirmation"] = p["summary"]["to_build"] > CONFIRM_ABOVE
         p["confirm_above"] = CONFIRM_ABOVE
         return p
@@ -326,12 +322,11 @@ def create_app(services: Services | None = None) -> FastAPI:
         if not body.get("date_from") or not body.get("date_to"):
             raise AoiError("pick a from-date and a to-date")
         aoi = parse_aoi(body["aoi"])
-        plan = build_plan(aoi, body["date_from"], body["date_to"], body.get("name") or None,
-                          months_mode=_months_mode(body))
+        plan = _plan_for(aoi, body)
         plan["date_from"], plan["date_to"] = body["date_from"], body["date_to"]
         summary = plan["summary"]
         if summary["composites"] == 0:
-            raise AoiError("nothing to build: every month is in the future")
+            raise AoiError("nothing to build: no sampled month is in the past (or the end is before the first sample)")
         if summary["to_build"] > CONFIRM_ABOVE and not body.get("confirmed"):
             raise HTTPException(409, f"{summary['to_build']} composites to build is more than {CONFIRM_ABOVE}: "
                                      f"confirm first")

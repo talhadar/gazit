@@ -173,8 +173,15 @@ WorldCover/Esri agreement), and model vs. WorldCover/Esri comparison.
 ## Area-of-interest plan (`mosaic --plan`)
 
 ```bash
-uv run landcover mosaic -c configs/v1.yaml --area my_area.geojson --from 2024-11 --to 2025-02 --name my_area --plan
+uv run landcover mosaic -c configs/v1.yaml --area my_area.geojson --every 6 --to 2026-10 --name my_area --plan
 ```
+
+`--every {1,6,12}` sets the cadence: every month (default), every 6 months (January and July) or
+yearly (January). `--from` is optional and defaults to 2020-01, so every plan starts in January 2020;
+months are sampled forward from it in steps of `--every`. `--to` is the end month (`YYYY-MM`, a full date
+is rounded to its month) and acts as a cutoff: it is built only if it falls on the schedule
+(`--every 6 --to 2026-10` ends in July 2026). An end before the first sample gives an empty plan with a warning.
+Each sampled month is an ordinary single-month composite, so cadences share cached composites.
 
 Prints JSON: the minimal covering tile set (other overlapping tiles under `redundant`), the month
 plan grouped by year, the target UTM projection, and a tile-by-month table marked `cached` or

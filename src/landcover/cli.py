@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 from . import __version__
+from .aoi import EVERY_MONTHS_CHOICES
 from .config import Config, load_config, validate_tile
 from .logging_setup import setup_logging
 from .paths import location, storage
@@ -81,11 +82,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--config", "-c", type=Path, required=True, help="YAML config file")
     sp.add_argument("--storage", type=Path, help="storage.yaml (default: $LANDCOVER_STORAGE)")
     sp.add_argument("--area", required=True, help="GeoJSON file (path or s3:// URI) with the area of interest")
-    sp.add_argument("--from", dest="date_from", required=True, metavar="DATE", help="from-date, YYYY-MM[-DD]")
-    sp.add_argument("--to", dest="date_to", required=True, metavar="DATE", help="to-date, YYYY-MM[-DD]")
+    sp.add_argument("--from", dest="date_from", metavar="MONTH",
+                    help="first month, YYYY-MM[-DD] (default: 2020-01)")
+    sp.add_argument("--to", dest="date_to", required=True, metavar="MONTH",
+                    help="end month, YYYY-MM[-DD]; a cutoff, built only if it is on the schedule")
     sp.add_argument("--name", help="area name (made folder-safe)")
-    sp.add_argument("--endpoints", action="store_true",
-                    help="plan only the from-month and the to-month, not every month between them")
+    sp.add_argument("--every", type=int, choices=EVERY_MONTHS_CHOICES, default=1, metavar="{1,6,12}",
+                    help="months between composites: 1 = monthly (default), 6 = Jan/Jul, 12 = Jan only")
     sp.add_argument("--plan", action="store_true",
                     help="print the tile-by-month plan as JSON and exit")
     sp.add_argument("--out-dir", help="results folder, local path or s3:// prefix (default: the jobs location/<name>)")
@@ -112,8 +115,7 @@ def run_mosaic(args: argparse.Namespace, cfg: Config | None = None) -> int:
     from .paths import jobs_dir
     try:
         aoi = load_aoi(args.area)
-        plan = build_plan(aoi, args.date_from, args.date_to, args.name,
-                          months_mode="endpoints" if args.endpoints else "range")
+        plan = build_plan(aoi, args.date_to, args.every, start=args.date_from, name=args.name)
     except (AoiError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -123,6 +125,9 @@ def run_mosaic(args: argparse.Namespace, cfg: Config | None = None) -> int:
         json.dump(plan, sys.stdout, indent=2)
         sys.stdout.write("\n")
         return 0
+    if not plan["months"]:
+        print("error: nothing to build: the end month is before the first sample", file=sys.stderr)
+        return 2
     name = plan["name"] or "area"
     target = location(args.out_dir) if args.out_dir else jobs_dir() / name
     out_dir = target.local_path()

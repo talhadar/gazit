@@ -66,33 +66,21 @@ def test_aoi_invalid_json_and_non_object(client):
     assert client.post("/api/aoi", json=[1, 2]).status_code == 422
 
 
-def test_plan_endpoints_mode_and_validation(client):
+def test_plan_cadence_and_validation(client):
     aoi = client.post("/api/aoi", json=RECT).json()["aoi"]
     body = {"aoi": aoi, "date_from": "2019-06-10", "date_to": "2020-08-02"}
     p = client.post("/api/plan", json=body).json()
-    assert p["months_mode"] == "range" and len(p["months"]) == 15
-    p = client.post("/api/plan", json={**body, "months_mode": "endpoints"}).json()
-    assert p["months_mode"] == "endpoints"
-    assert [(m["year"], m["month"]) for m in p["months"]] == [(2019, 6), (2020, 8)]
+    assert p["every_months"] == 1 and len(p["months"]) == 15
+    p = client.post("/api/plan", json={**body, "every_months": 12}).json()
+    assert [(m["year"], m["month"]) for m in p["months"]] == [(2019, 6), (2020, 6)]
     assert p["summary"]["composites"] == 2 * len(p["tiles"]["selected"])
-    assert client.post("/api/plan", json={**body, "months_mode": "weekly"}).status_code == 422
+    assert client.post("/api/plan", json={**body, "every_months": 3}).status_code == 422
 
 
-def test_plan_endpoint_errors_use_the_date_error_shape(client):
+def test_plan_end_before_start_is_empty_and_future_is_flagged(client):
     aoi = client.post("/api/aoi", json=RECT).json()["aoi"]
-    base = {"aoi": aoi, "months_mode": "endpoints"}
-    cases = [
-        ({"date_from": "2020-06-02", "date_to": "2020-06-28"}, "both in 2020-06"),
-        ({"date_from": "2020-06", "date_to": "2999-01"}, "end month 2999-01 is in the future"),
-        ({"date_from": "2999-01", "date_to": "2999-05"}, "start month 2999-01 is in the future"),
-        ({"date_from": "2020-06", "date_to": "2020-01"}, "before"),
-    ]
-    for dates, text in cases:
-        r = client.post("/api/plan", json={**base, **dates})
-        assert r.status_code == 422 and text in r.json()["detail"], (dates, r.text)
-    # range mode: before-error still applies, future months are only warned about
     r = client.post("/api/plan", json={"aoi": aoi, "date_from": "2020-06", "date_to": "2020-01"})
-    assert r.status_code == 422
+    assert r.status_code == 200 and r.json()["months"] == []
     r = client.post("/api/plan", json={"aoi": aoi, "date_from": "2020-06", "date_to": "2999-01"})
     assert r.status_code == 200 and r.json()["summary"]["future"] > 0
 
@@ -129,8 +117,6 @@ def test_plan_confirmation_above_twenty(client):
 
 def test_plan_errors(client):
     aoi = client.post("/api/aoi", json=RECT).json()["aoi"]
-    r = client.post("/api/plan", json={"aoi": aoi, "date_from": "2020-05", "date_to": "2020-03"})
-    assert r.status_code == 422 and "before" in r.json()["detail"]
     assert client.post("/api/plan", json={"aoi": aoi, "date_from": "", "date_to": "2020-03"}).status_code == 422
     assert client.post("/api/plan", json={"date_from": "2020-03", "date_to": "2020-03"}).status_code == 422
 

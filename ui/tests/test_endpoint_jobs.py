@@ -13,36 +13,32 @@ from landcover_ui.jobs import JobRunner, JobStore  # noqa: E402
 from ui.tests.test_jobs import Fake, make_plan, new_job  # noqa: E402,F401
 from ui.tests.test_phase7 import api, body, creds_file, runs, wait_idle  # noqa: E402,F401
 
-EP = {"date_from": "2019-06-10", "date_to": "2020-08-02", "months_mode": "endpoints"}
+EP = {"date_from": "2019-06-10", "date_to": "2020-08-02", "every_months": 12}
 
 
-def test_endpoint_job_has_exactly_two_months_and_stores_the_mode(api):
+def test_yearly_job_has_only_the_sampled_months(api):
     r = api.post("/api/jobs", json=body(profile="work", **EP))
     assert r.status_code == 200, r.text
     job = r.json()
     wait_idle(api)
     j = api.svc.get().store.load(job["id"])
-    assert j["months_mode"] == "endpoints"
-    assert [(m["year"], m["month"]) for m in j["months"]] == [(2019, 6), (2020, 8)]
+    assert [(m["year"], m["month"]) for m in j["months"]] == [(2019, 6), (2020, 6)]
     assert j["status"] == "done"
-    mosaics = [a for a in api.steps.calls if a[3] == "mosaic"]
-    assert len(mosaics) == 2
+    assert len([a for a in api.steps.calls if a[3] == "mosaic"]) == 2
 
 
-def test_range_job_stores_range_mode(api):
+def test_monthly_job_still_covers_every_month(api):
     job = api.post("/api/jobs", json=body(profile="work")).json()
     wait_idle(api)
     j = api.svc.get().store.load(job["id"])
-    assert j["months_mode"] == "range" and len(j["months"]) == 2
+    assert len(j["months"]) == 2
 
 
-def test_jobs_route_refuses_unknown_mode_and_bad_endpoints(api):
+def test_jobs_route_refuses_bad_cadence_and_empty_plans(api):
     cases = [
-        {"months_mode": "weekly"},
-        {**EP, "date_from": "2020-06-02", "date_to": "2020-06-28"},     # same month
-        {**EP, "date_from": "2020-06", "date_to": "2999-01"},           # future end
-        {**EP, "date_from": "2999-01", "date_to": "2999-05"},           # future start
-        {**EP, "date_from": "2020-06", "date_to": "2020-01"},           # to before from
+        {"every_months": 3},
+        {**EP, "date_from": "2999-01", "date_to": "2999-05"},           # all future
+        {**EP, "date_from": "2020-06", "date_to": "2020-01"},           # end before first sample
     ]
     for extra in cases:
         r = api.post("/api/jobs", json=body(profile="work", **extra))
@@ -50,15 +46,15 @@ def test_jobs_route_refuses_unknown_mode_and_bad_endpoints(api):
     assert api.get("/api/jobs").json()["jobs"] == []
 
 
-def test_confirmation_uses_the_endpoint_count(api, monkeypatch):
+def test_confirmation_uses_the_cadence_count(api, monkeypatch):
     wide = body(profile="work", date_from="2019-01", date_to="2020-12")
-    ep = {**wide, "months_mode": "endpoints"}
-    n_range = api.post("/api/plan", json=wide).json()["summary"]["to_build"]
-    n_ep = api.post("/api/plan", json=ep).json()["summary"]["to_build"]
-    assert n_ep < n_range
-    monkeypatch.setattr(app_mod, "CONFIRM_ABOVE", n_ep)                   # endpoint count is not above it
+    yearly = {**wide, "every_months": 12}
+    n_all = api.post("/api/plan", json=wide).json()["summary"]["to_build"]
+    n_yearly = api.post("/api/plan", json=yearly).json()["summary"]["to_build"]
+    assert n_yearly < n_all
+    monkeypatch.setattr(app_mod, "CONFIRM_ABOVE", n_yearly)
     assert api.post("/api/jobs", json=wide).status_code == 409
-    assert api.post("/api/jobs", json=ep).status_code == 200
+    assert api.post("/api/jobs", json=yearly).status_code == 200
     wait_idle(api)
 
 

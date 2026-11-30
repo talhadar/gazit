@@ -254,43 +254,32 @@ def parse_date(s: str | date) -> date:
         raise AoiError(f"invalid date {s!r}")
 
 
-MONTHS_MODES = ("range", "endpoints")
+DEFAULT_START = "2020-01"  # every plan starts here unless a start month is given; defined only here
+EVERY_MONTHS_CHOICES = (1, 6, 12)  # sampling cadence: monthly, twice a year (Jan/Jul), yearly (Jan)
 
 
-def check_months_mode(months_mode: str | None) -> str:
-    """``None`` means ``range``; anything outside MONTHS_MODES is an error."""
-    if months_mode is None:
-        return "range"
-    if months_mode not in MONTHS_MODES:
-        raise AoiError(f"unknown months mode {months_mode!r}; use one of {', '.join(MONTHS_MODES)}")
-    return months_mode
+def check_every_months(every_months: int) -> int:
+    if isinstance(every_months, bool) or every_months not in EVERY_MONTHS_CHOICES:
+        raise AoiError(f"every_months must be one of {', '.join(map(str, EVERY_MONTHS_CHOICES))}; got {every_months!r}")
+    return every_months
 
 
-def month_plan(date_from: str | date, date_to: str | date, today: date | None = None,
-               months_mode: str | None = "range") -> list[MonthEntry]:
-    """Whole calendar months touched by [from, to], in order. Months after ``today`` are flagged.
+def month_plan(end: str | date, every_months: int = 1, start: str | date | None = None,
+               today: date | None = None) -> list[MonthEntry]:
+    """Months sampled every ``every_months`` from the start month, up to the end month.
 
-    ``months_mode="endpoints"`` returns only the from-month and the to-month.
+    The end month is a cutoff: it is included only if it falls on the schedule. Dates are rounded to
+    their month; ``start`` defaults to ``DEFAULT_START``. An end before the first sample gives an
+    empty list. Months after ``today`` are flagged ``future``.
     """
-    months_mode = check_months_mode(months_mode)
-    d0, d1 = parse_date(date_from), parse_date(date_to)
-    if d1 < d0:
-        raise AoiError(f"to-date {d1} is before from-date {d0}")
+    every_months = check_every_months(every_months)
+    d0, d1 = parse_date(DEFAULT_START if start is None else start), parse_date(end)
     today = today or date.today()
-    if months_mode == "endpoints":
-        this_month = (today.year, today.month)
-        for label, d, advice in (("start", d0, "start"), ("end", d1, "end")):
-            if (d.year, d.month) > this_month:
-                raise AoiError(f"The {label} month {d.year}-{d.month:02d} is in the future and cannot have data; "
-                               f"pick an earlier {advice} date.")
-        if (d0.year, d0.month) == (d1.year, d1.month):
-            raise AoiError(f"The start and end dates are both in {d0.year}-{d0.month:02d}; "
-                           "pick dates in two different months to compare.")
-        return [MonthEntry(d.year, d.month, (d.year, d.month) > (today.year, today.month)) for d in (d0, d1)]
-    out, y, m = [], d0.year, d0.month
-    while (y, m) <= (d1.year, d1.month):
-        out.append(MonthEntry(y, m, (y, m) > (today.year, today.month)))
-        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    out, i, last = [], d0.year * 12 + d0.month - 1, d1.year * 12 + d1.month - 1
+    while i <= last:
+        y, m = divmod(i, 12)
+        out.append(MonthEntry(y, m + 1, (y, m + 1) > (today.year, today.month)))
+        i += every_months
     return out
 
 
@@ -315,21 +304,23 @@ def safe_name(name: str) -> str:
     return s[:80]
 
 
-def build_plan(aoi: Aoi, date_from: str | date, date_to: str | date, name: str | None = None,
-               today: date | None = None, grid: tuple[GridTile, ...] | None = None,
-               is_cached=None, months_mode: str | None = "range") -> dict:
+def build_plan(aoi: Aoi, end: str | date, every_months: int = 1, start: str | date | None = None,
+               name: str | None = None, today: date | None = None,
+               grid: tuple[GridTile, ...] | None = None, is_cached=None) -> dict:
     """The tile-by-month plan as a JSON-able dict.
 
     ``is_cached(tile, year, month) -> bool`` defaults to checking for the full-tile composite on disk.
     """
     is_cached = is_cached or (lambda t, y, m: composite_path(t, y, m).exists())
-    months_mode = check_months_mode(months_mode)
-    months = month_plan(date_from, date_to, today, months_mode)
+    months = month_plan(end, every_months, start, today)
+    start_d, end_d = parse_date(DEFAULT_START if start is None else start), parse_date(end)
     epsg = target_epsg(aoi.geometry)
     sel = select_tiles(aoi.geometry, grid, epsg)
     warnings = list(aoi.warnings)
     if sel.uncovered_fraction > 1e-6:
         warnings.append(f"{sel.uncovered_fraction:.1%} of the area lies outside the tile grid")
+    if not months:
+        warnings.append(f"the end month {end_d:%Y-%m} is before the first sample ({start_d:%Y-%m}); nothing to build")
     for e in months:
         if e.future:
             warnings.append(f"{e.year}-{e.month:02d} is in the future and cannot have data")
@@ -353,7 +344,9 @@ def build_plan(aoi: Aoi, date_from: str | date, date_to: str | date, name: str |
         "projection": {"epsg": epsg, "resolution_m": RESOLUTION_M},
         "tiles": {"selected": [{"tile": t.name, "epsg": t.epsg} for t in sel.selected],
                   "redundant": [{"tile": t.name, "epsg": t.epsg} for t in sel.redundant]},
-        "months_mode": months_mode,
+        "every_months": every_months,
+        "start": f"{start_d:%Y-%m}",
+        "end": f"{end_d:%Y-%m}",
         "months": [{"year": e.year, "month": e.month, "future": e.future} for e in months],
         "months_by_year": {str(y): ms for y, ms in months_by_year(months).items()},
         "composites": composites,

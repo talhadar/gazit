@@ -104,33 +104,82 @@ def test_load_aoi_reports_bad_json(tmp_path):
 
 # ---- dates -----------------------------------------------------------------------------------
 
+TODAY = date(2026, 1, 15)
+NOW = date(2026, 11, 1)
+
+
+def ym(ms):
+    return [(m.year, m.month) for m in ms]
+
+
 def test_winter_range_spans_years():
-    ms = month_plan("2024-11-15", "2025-02-03", today=date(2026, 1, 1))
-    assert [(m.year, m.month) for m in ms] == [(2024, 11), (2024, 12), (2025, 1), (2025, 2)]
+    ms = month_plan("2025-02-03", 1, start="2024-11-15", today=date(2026, 1, 1))
+    assert ym(ms) == [(2024, 11), (2024, 12), (2025, 1), (2025, 2)]
     assert A.months_by_year(ms) == {2024: [11, 12], 2025: [1, 2]}
 
 
-def test_month_only_dates_and_single_month():
-    assert [(m.year, m.month) for m in month_plan("2024-03", "2024-03", today=date(2026, 1, 1))] == [(2024, 3)]
+def test_single_month_plan():
+    assert ym(month_plan("2024-03", 1, start="2024-03", today=date(2026, 1, 1))) == [(2024, 3)]
 
 
-def test_to_before_from_is_an_error():
-    with pytest.raises(AoiError, match="before"):
-        month_plan("2024-05-02", "2024-05-01")
-    with pytest.raises(AoiError, match="before"):
-        month_plan("2024-05", "2023-12")
+def test_yearly_from_default_start_to_2026_10():
+    ms = month_plan("2026-10", 12, today=NOW)
+    assert ym(ms) == [(y, 1) for y in range(2020, 2027)] and len(ms) == 7
+
+
+def test_every_six_months_from_default_start():
+    ms = month_plan("2026-10", 6, today=NOW)
+    assert len(ms) == 14 and ym(ms)[:3] == [(2020, 1), (2020, 7), (2021, 1)] and ym(ms)[-1] == (2026, 7)
+
+
+def test_monthly_from_default_start():
+    ms = month_plan("2026-10", 1, today=NOW)
+    assert len(ms) == 82 and ym(ms)[0] == (2020, 1) and ym(ms)[-1] == (2026, 10)
+
+
+def test_default_start_defined_once_in_core():
+    assert A.DEFAULT_START == "2020-01"
+    assert month_plan("2020-03", 1, today=NOW) == month_plan("2020-03", 1, start=A.DEFAULT_START, today=NOW)
+
+
+def test_end_month_on_schedule_is_included_off_schedule_is_cut():
+    assert ym(month_plan("2022-07", 6, today=NOW)) == [(2020, 1), (2020, 7), (2021, 1), (2021, 7), (2022, 1), (2022, 7)]
+    assert ym(month_plan("2022-06", 6, today=NOW))[-1] == (2022, 1)
+
+
+def test_end_before_first_sample_is_an_empty_plan():
+    assert month_plan("2019-12", 1, today=NOW) == []
+    assert month_plan("2020-02", 12, start="2020-03", today=NOW) == []
+
+
+def test_full_dates_round_to_their_month():
+    assert ym(month_plan("2024-05-31", 1, start="2024-04-30", today=NOW)) == [(2024, 4), (2024, 5)]
+
+
+@pytest.mark.parametrize("bad", [0, 2, 3, 13, -1, "6", None, True])
+def test_invalid_every_months_lists_allowed_values(bad):
+    with pytest.raises(AoiError, match="1, 6, 12"):
+        month_plan("2024-06", bad, start="2024-01")
 
 
 def test_bad_date_format():
     with pytest.raises(AoiError):
-        month_plan("May 2024", "2024-06")
+        month_plan("May 2024")
     with pytest.raises(AoiError):
-        month_plan("2024-13-01", "2024-14-01")
+        month_plan("2024-14-01")
+    with pytest.raises(AoiError):
+        month_plan("2024-06", start="2024-13")
 
 
 def test_future_months_flagged():
-    ms = month_plan("2024-11", "2025-02", today=date(2024, 12, 20))
+    ms = month_plan("2025-02", 1, start="2024-11", today=date(2024, 12, 20))
     assert [m.future for m in ms] == [False, False, True, True]
+
+
+def test_current_month_is_allowed_and_future_end_is_flagged():
+    ms = month_plan("2026-03", 1, start="2025-12", today=TODAY)
+    assert [m.future for m in ms] == [False, False, True, True]
+    assert ym(month_plan("2026-01-31", 1, start="2025-12", today=TODAY)) == [(2025, 12), (2026, 1)]
 
 
 # ---- tile selection (synthetic grid) -----------------------------------------------------------
@@ -196,7 +245,7 @@ def test_target_epsg_from_centroid():
 def test_plan_lists_tiles_months_status_and_projection():
     aoi = parse_aoi({"type": "Feature", "geometry": poly(35.2, 31.2, 36.5, 31.8)})
     cached = {("36AAA", 2024, 11), ("36AAB", 2025, 1)}
-    plan = build_plan(aoi, "2024-11-10", "2025-02-20", name="My area/1", today=date(2025, 2, 10),
+    plan = build_plan(aoi, "2025-02-20", 1, start="2024-11-10", name="My area/1", today=date(2025, 2, 10),
                       grid=grid(), is_cached=lambda t, y, m: (t, y, m) in cached)
     assert plan["name"] == "My_area_1"
     assert plan["projection"] == {"epsg": 32636, "resolution_m": 10}
@@ -214,7 +263,7 @@ def test_plan_lists_tiles_months_status_and_projection():
 
 def test_plan_future_months_are_flagged_not_counted():
     aoi = parse_aoi(poly(35.2, 31.2, 35.5, 31.5))
-    plan = build_plan(aoi, "2025-01", "2025-03", today=date(2025, 2, 10), grid=grid(),
+    plan = build_plan(aoi, "2025-03", 1, start="2025-01", today=date(2025, 2, 10), grid=grid(),
                       is_cached=lambda *a: False)
     assert plan["summary"]["future"] == 1 and plan["summary"]["composites"] == 2
     assert any("future" in w for w in plan["warnings"])
@@ -224,10 +273,10 @@ def test_plan_future_months_are_flagged_not_counted():
 def test_plan_carries_upload_warnings_and_outside_grid_warning():
     aoi = parse_aoi({"type": "GeometryCollection", "geometries": [
         poly(35.2, 31.2, 35.5, 31.5), {"type": "Point", "coordinates": [1, 1]}]})
-    plan = build_plan(aoi, "2024-01", "2024-01", grid=grid(), is_cached=lambda *a: True)
+    plan = build_plan(aoi, "2024-01", 1, start="2024-01", grid=grid(), is_cached=lambda *a: True)
     assert any("ignored" in w for w in plan["warnings"])
     far = parse_aoi(poly(35.2, 31.2, 35.5, 33.5))  # extends beyond the synthetic grid
-    plan = build_plan(far, "2024-01", "2024-01", grid=grid(), is_cached=lambda *a: True)
+    plan = build_plan(far, "2024-01", 1, start="2024-01", grid=grid(), is_cached=lambda *a: True)
     assert any("outside the tile grid" in w for w in plan["warnings"])
 
 
@@ -242,7 +291,7 @@ def test_default_cache_check_uses_composite_path(tmp_path, monkeypatch):
     p = composite_path("36AAA", 2024, 11)
     p.write_text("x")
     aoi = parse_aoi(poly(35.2, 31.2, 35.5, 31.5))
-    plan = build_plan(aoi, "2024-11", "2024-12", today=date(2025, 1, 1), grid=grid())
+    plan = build_plan(aoi, "2024-12", 1, start="2024-11", today=date(2025, 1, 1), grid=grid())
     st = {(c["tile"], c["month"]): c["status"] for c in plan["composites"]}
     assert st[("36AAA", 11)] == "cached" and st[("36AAA", 12)] == "to_download"
 
@@ -275,74 +324,35 @@ def test_real_grid_finds_known_tile_and_straddling_area():
     assert [t.epsg for t in sel.redundant] == [32636]
 
 
-# ---- months mode -----------------------------------------------------------------------------
+# ---- cadence in build_plan -------------------------------------------------------------------
 
-def test_endpoints_returns_only_first_and_last_month():
-    ms = month_plan("2023-11-15", "2025-02-03", today=date(2026, 1, 1), months_mode="endpoints")
-    assert [(m.year, m.month) for m in ms] == [(2023, 11), (2025, 2)]
-
-
-def test_range_mode_is_default():
-    a = month_plan("2024-01", "2024-04", today=date(2026, 1, 1))
-    b = month_plan("2024-01", "2024-04", today=date(2026, 1, 1), months_mode="range")
-    assert a == b and len(a) == 4
-
-
-def test_unknown_months_mode_is_an_error():
-    with pytest.raises(AoiError, match="months mode"):
-        month_plan("2024-01", "2024-04", months_mode="bogus")
-
-
-def test_build_plan_endpoints_counts_two_months():
+def test_build_plan_records_cadence_start_end_and_months():
     aoi = parse_aoi({"type": "Feature", "geometry": poly(35.2, 31.2, 36.5, 31.8)})
-    cached = {("36AAA", 2024, 11)}
-    plan = build_plan(aoi, "2024-11-10", "2025-02-20", today=date(2025, 3, 1), grid=grid(),
-                      is_cached=lambda t, y, m: (t, y, m) in cached, months_mode="endpoints")
-    assert plan["months_mode"] == "endpoints"
-    assert [(m["year"], m["month"]) for m in plan["months"]] == [(2024, 11), (2025, 2)]
-    assert plan["months_by_year"] == {"2024": [11], "2025": [2]}
-    assert len(plan["composites"]) == 4
-    assert plan["summary"] == {"composites": 4, "cached": 1, "to_build": 3, "future": 0}
+    cached = {("36AAA", 2024, 1)}
+    plan = build_plan(aoi, "2025-02-20", 6, start="2024-01-09", today=date(2025, 3, 1), grid=grid(),
+                      is_cached=lambda t, y, m: (t, y, m) in cached)
+    assert (plan["every_months"], plan["start"], plan["end"]) == (6, "2024-01", "2025-02")
+    assert "months_mode" not in plan
+    assert [(m["year"], m["month"]) for m in plan["months"]] == [(2024, 1), (2024, 7), (2025, 1)]
+    assert plan["months_by_year"] == {"2024": [1, 7], "2025": [1]}
+    assert plan["summary"] == {"composites": 6, "cached": 1, "to_build": 5, "future": 0}
 
 
-def test_build_plan_defaults_to_range_mode():
-    aoi = parse_aoi({"type": "Feature", "geometry": poly(35.2, 31.2, 36.5, 31.8)})
-    plan = build_plan(aoi, "2024-11", "2025-02", today=date(2025, 3, 1), grid=grid(), is_cached=lambda *a: False)
-    assert plan["months_mode"] == "range" and len(plan["months"]) == 4
+def test_build_plan_defaults_to_2020_start_and_monthly():
+    aoi = parse_aoi({"type": "Feature", "geometry": poly(35.2, 31.2, 35.5, 31.5)})
+    plan = build_plan(aoi, "2020-04", today=NOW, grid=grid(), is_cached=lambda *a: False)
+    assert (plan["every_months"], plan["start"], plan["end"]) == (1, "2020-01", "2020-04")
+    assert len(plan["months"]) == 4
 
 
-# ---- endpoint validation ---------------------------------------------------------------------
-
-TODAY = date(2026, 1, 15)
-
-
-def test_endpoints_same_month_is_an_error():
-    with pytest.raises(AoiError, match="2025-06"):
-        month_plan("2025-06-02", "2025-06-28", today=TODAY, months_mode="endpoints")
+def test_build_plan_end_before_first_sample_explains_itself():
+    aoi = parse_aoi({"type": "Feature", "geometry": poly(35.2, 31.2, 35.5, 31.5)})
+    plan = build_plan(aoi, "2019-06", 12, today=NOW, grid=grid(), is_cached=lambda *a: False)
+    assert plan["months"] == [] and plan["summary"]["composites"] == 0
+    assert any("before the first sample" in w for w in plan["warnings"])
 
 
-def test_endpoints_future_end_month_names_the_month():
-    with pytest.raises(AoiError, match=r"end month 2027-01 is in the future"):
-        month_plan("2025-06", "2027-01-05", today=TODAY, months_mode="endpoints")
-
-
-def test_endpoints_future_start_month_names_the_month():
-    with pytest.raises(AoiError, match=r"start month 2026-03 is in the future"):
-        month_plan("2026-03", "2026-09", today=TODAY, months_mode="endpoints")
-
-
-def test_endpoints_current_month_is_allowed():
-    ms = month_plan("2025-06", "2026-01-31", today=TODAY, months_mode="endpoints")
-    assert [(m.year, m.month, m.future) for m in ms] == [(2025, 6, False), (2026, 1, False)]
-
-
-@pytest.mark.parametrize("mode", ["range", "endpoints"])
-def test_to_before_from_is_an_error_in_both_modes(mode):
-    with pytest.raises(AoiError, match="before"):
-        month_plan("2025-06", "2025-01", today=TODAY, months_mode=mode)
-
-
-def test_range_mode_still_flags_future_months_and_allows_one_month():
-    ms = month_plan("2025-12", "2026-03", today=TODAY, months_mode="range")
-    assert [m.future for m in ms] == [False, False, True, True]
-    assert len(month_plan("2025-06-02", "2025-06-28", today=TODAY, months_mode="range")) == 1
+def test_build_plan_rejects_bad_cadence():
+    aoi = parse_aoi({"type": "Feature", "geometry": poly(35.2, 31.2, 35.5, 31.5)})
+    with pytest.raises(AoiError, match="1, 6, 12"):
+        build_plan(aoi, "2024-06", 3, grid=grid())

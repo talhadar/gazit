@@ -326,8 +326,11 @@ v2/run.sh predict -c v2/configs/single.yaml --run <שלב-1> -i <composite.tif> 
 
 ```bash
 uv run landcover mosaic -c configs/v1.yaml --area my_area.geojson \
-    --from 2024-11 --to 2025-02 --name my_area --plan
+    --every 6 --to 2026-10 --name my_area --plan
 ```
+
+`--every {1,6,12}` קובע את הקצב: כל חודש (ברירת מחדל), כל 6 חודשים (ינואר ויולי) או שנתי (ינואר).
+`--from` אופציונלי (ברירת מחדל 2020-01); `--to` הוא חודש הסיום וחל עליו חיתוך: הוא נבנה רק אם הוא חלק מהלוח.
 
 1. **תכנון (`--plan`):** מוצא את קבוצת האריחים המינימלית שמכסה את הפוליגון (רשת האריחים ב-`src/landcover/data/tile_grid.geojson`),
    מחלק לחודשים לפי שנה, בוחר היטל UTM, ומדווח לכל אריח-חודש אם הוא `cached` או `to_download`.
