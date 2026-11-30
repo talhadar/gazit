@@ -47,6 +47,7 @@ DEFAULT_BASEMAPS = REPO_ROOT / "configs" / "basemaps.json"
 CONFIRM_ABOVE = 20  # composites to build before the UI asks for confirmation
 MAX_BODY_BYTES = 25 * 1024 * 1024
 MAX_POLYGON_BYTES = 5 * 1024 * 1024   # a polygon file for the statistics clip
+POLYGON_ENVELOPE_BYTES = 4096         # the request's JSON wrapper and file name, on top of the file itself
 MAX_MAPS = 120       # class maps loaded into the viewer at once
 
 
@@ -189,7 +190,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         Stores the normalised WGS84 geometry under a content-hash id (idempotent, survives a restart).
         """
         raw = await request.body()
-        if len(raw) > MAX_POLYGON_BYTES:
+        if len(raw) > MAX_POLYGON_BYTES + POLYGON_ENVELOPE_BYTES:
             raise HTTPException(413, "file is too large (5 MB at most)")
         try:
             body = json.loads(raw)

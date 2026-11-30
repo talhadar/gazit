@@ -1573,7 +1573,6 @@
       $("poly-name").textContent = p.name; $("poly-name").title = p.name;
       $("poly-area").textContent = fmtArea(p.area_m2);
     }
-    $("poly-load").textContent = p ? "Replace" : "Load GeoJSON";
     showError("poly-err", msg && msg.error);
     showWarnings("poly-warn", msg && msg.warnings);
   }

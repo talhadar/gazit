@@ -51,6 +51,23 @@ def test_registering_the_same_geometry_twice_gives_the_same_id_and_it_survives_a
     assert stored["geometry"]["coordinates"][0][0] == pytest.approx([35.2, 32.55])
 
 
+def test_same_boundary_wound_differently_or_started_elsewhere_gets_the_same_id(client):
+    ring = [[35.2, 32.55], [35.3, 32.55], [35.3, 32.65], [35.2, 32.65], [35.2, 32.55]]
+    reversed_ring = ring[::-1]
+    shifted = [ring[2], ring[3], ring[0], ring[1], ring[2]]
+    ids = {register(client, {"type": "Polygon", "coordinates": [r]}).json()["id"] for r in (ring, reversed_ring, shifted)}
+    assert len(ids) == 1
+
+
+def test_a_file_just_under_five_megabytes_is_accepted(client):
+    base = '{"type":"Polygon","coordinates":[[[35.2,32.55],[35.3,32.55],[35.3,32.65],[35.2,32.65],[35.2,32.55]]]}'
+    file_text = base + " " * (5 * 1024 * 1024 - 10 - len(base))      # a 5 MB-less-10-bytes GeoJSON file
+    body = '{"filename":"edge.geojson","geojson":' + file_text + "}"      # the request adds the wrapper on top
+    assert len(file_text) < 5 * 1024 * 1024 < len(body)
+    r = client.post("/api/stats-polygon", content=body.encode(), headers={"content-type": "application/json"})
+    assert r.status_code == 200, r.text
+
+
 def test_unknown_id_is_not_found():
     with pytest.raises(LookupError):
         polygons.load("0123456789abcdef")
@@ -82,6 +99,6 @@ def test_invalid_json_is_reported_as_invalid_json(client):
 
 
 def test_bodies_over_five_megabytes_are_rejected(client):
-    big = {"geojson": box_geojson(), "filename": "x" * (5 * 1024 * 1024 + 1)}
+    big = {"geojson": box_geojson(), "filename": "x" * (5 * 1024 * 1024 + 8192)}
     r = client.post("/api/stats-polygon", json=big)
     assert r.status_code == 413
