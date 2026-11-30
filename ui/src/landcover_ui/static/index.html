@@ -239,10 +239,15 @@
         <p class="st-why mono" id="st-why" hidden></p>
         <div id="st-month" role="tabpanel" aria-labelledby="st-tab-month">
           <p class="st-sub mono" id="st-sub"></p>
+          <div class="st-poly mono" id="st-poly" hidden>
+            <p><span>Polygon area</span><b id="st-poly-area"></b></p>
+            <p><span>Classified area</span><b id="st-poly-cls"></b></p>
+            <p class="st-cov" id="st-poly-cov"></p>
+          </div>
           <p class="st-busy mono" id="st-busy" hidden>counting pixels&hellip;</p>
           <p class="st-err mono" id="st-err" role="alert" hidden></p>
           <table class="st-table" id="st-table" hidden>
-            <thead><tr><th scope="col" colspan="2">Class</th><th scope="col" class="n">Pixels</th><th scope="col" class="n">%</th></tr></thead>
+            <thead><tr><th scope="col" colspan="2">Class</th><th scope="col" class="n">Pixels</th><th scope="col" class="n">%</th><th scope="col" class="n" id="st-ha-h" hidden>ha</th></tr></thead>
             <tbody id="st-body"></tbody>
             <tfoot id="st-foot"></tfoot>
           </table>

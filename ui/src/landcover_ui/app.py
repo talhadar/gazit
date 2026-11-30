@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from shapely.geometry import mapping
+from shapely.geometry import mapping, shape
 
 from landcover.storage import Ref, read_all
 from landcover.aoi import (GRID_PATH, AoiError, build_plan, check_every_months, geodesic_area_m2, parse_aoi,
@@ -46,6 +46,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_BASEMAPS = REPO_ROOT / "configs" / "basemaps.json"
 CONFIRM_ABOVE = 20  # composites to build before the UI asks for confirmation
 MAX_BODY_BYTES = 25 * 1024 * 1024
+POLYGON_PROBLEM = "X-Polygon-Problem"    # response header: "unknown" or "too-small" when the polygon is the cause
 MAX_POLYGON_BYTES = 5 * 1024 * 1024   # a polygon file for the statistics clip
 POLYGON_ENVELOPE_BYTES = 4096         # the request's JSON wrapper and file name, on top of the file itself
 MAX_MAPS = 120       # class maps loaded into the viewer at once
@@ -521,31 +522,53 @@ def create_app(services: Services | None = None) -> FastAPI:
         return FileResponse(png, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
     # ------------------------------------------------------------------ per-map statistics
-    def _stats(path: Ref) -> dict:
+    def _polygon_or_404(poly: str) -> tuple[dict, Any]:
+        """A registered statistics polygon: ``({id, name, area_m2}, WGS84 geometry)``, or 404 for an unknown id."""
         try:
-            res = classmap.cached_count_classes(path)
+            stored = polygons.load(poly)
+        except LookupError as e:
+            raise HTTPException(404, str(e), headers={POLYGON_PROBLEM: "unknown"})
+        geom = shape(stored["geometry"])
+        return {"id": poly, "name": stored["name"], "area_m2": geodesic_area_m2(geom)}, geom
+
+    def _stats(path: Ref, poly: str | None = None) -> dict:
+        info = None
+        try:
+            if poly is None:
+                res = classmap.cached_count_classes(path)
+            else:
+                info, geom = _polygon_or_404(poly)
+                res = classmap.cached_count_classes_in_polygon(path, geom, poly)
+        except classmap.PolygonTooSmallError as e:
+            raise HTTPException(422, str(e), headers={POLYGON_PROBLEM: "too-small"})
         except classmap.ClassMapError as e:      # one bad map is a 422 for that request only
             raise HTTPException(422, str(e))
         counts = {c: n for c, n in res["counts"].items() if int(c) not in render.EXCLUDED_CODES}
-        return {**res, "counts": counts, "total": int(sum(counts.values()))}    # percentages are of what is shown
+        out = {**res, "counts": counts, "total": int(sum(counts.values()))}    # percentages are of what is shown
+        if info is not None:       # coverage follows what is shown, so it agrees with the classified area
+            out |= {"coverage": out["total"] / res["polygon_pixels"], "polygon": info}
+        return out
 
     @app.get("/api/jobs/{job_id}/stats/{ym}")
-    def job_stats(job_id: str, ym: str):
-        """Pixels per class, nodata and classified total for one finished month of a job."""
+    def job_stats(job_id: str, ym: str, poly: str | None = None):
+        """Pixels per class, nodata and classified total for one finished month of a job.
+
+        With ``poly`` (a registered statistics polygon id) only pixels whose centre lies inside it are counted.
+        """
         s = svc.get()
         job = _job_or_404(job_id)
         month = _month_or_404(job, ym)
         files = render.month_files(_results_path(job), month)
         if "class" not in files:
             raise HTTPException(404, f"no class map for {ym}")
-        return _stats(files["class"])
+        return _stats(files["class"], poly)
 
     @app.get("/api/raster/stats")
-    def raster_stats(path: str):
+    def raster_stats(path: str, poly: str | None = None):
         """Pixels per class, nodata and classified total for one class map in the data or runs folders."""
         src = _picker_call(_allowed, path)
         cls, _ = _picker_call(picker.class_and_image, src)
-        return _stats(cls)
+        return _stats(cls, poly)
 
     # ------------------------------------------------------------------ pixel inspector and file picker
     def _names(legend_rows: list[dict]) -> dict[int, str]:

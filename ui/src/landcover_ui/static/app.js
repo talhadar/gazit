@@ -1107,17 +1107,21 @@
     const p = (n / total) * 100;
     return p < 0.1 ? "<0.1" : p.toFixed(1);
   };
-  const statsUrl = (m) => m.path
+  const polyParam = () => vs.polygon ? `&poly=${encodeURIComponent(vs.polygon.id)}` : "";   // the per-URL caches key on it
+  const statsUrl = (m) => (m.path
     ? `/api/raster/stats?path=${encodeURIComponent(m.path)}&v=${m.v}`
-    : `/api/jobs/${encodeURIComponent(vs.data.id)}/stats/${m.key}?v=${m.v}`;
+    : `/api/jobs/${encodeURIComponent(vs.data.id)}/stats/${m.key}?v=${m.v}`) + polyParam();
+  const fmtHa = (m2) => { const ha = m2 / 1e4; return ha.toLocaleString("en-US", { minimumFractionDigits: ha < 10 ? 2 : 1, maximumFractionDigits: ha < 10 ? 2 : 1 }); };
+  const fmtCoverage = (c) => (c > 0 && c < 0.001 ? "<0.1" : (c * 100).toFixed(1));
 
-  function statRow(code, name, rgb, n, total, { unknown, off } = {}) {
+  function statRow(code, name, rgb, n, total, { unknown, off, haOf } = {}) {
     const tr = el("tr"); tr.dataset.off = off ? "1" : "0";
     const sw = el("td", "sw"), i = el("i"); i.style.setProperty("--c", `rgb(${rgb.join(",")})`); sw.appendChild(i);
     const nm = el("td", "nm", prettyName(name));
     nm.appendChild(el("em", "", unknown ? `${code} · not in model` : String(code)));
     if (off) tr.title = "Hidden in the legend; still counted";
     tr.append(sw, nm, el("td", "n", fmtInt(n)), el("td", "n", fmtShare(n, total)));
+    if (haOf) tr.append(el("td", "n", fmtHa(haOf(n))));
     return tr;
   }
 
@@ -1126,26 +1130,40 @@
     if (!d) return;
     const m = d.months[vs.idx], entry = vs.stats.get(statsUrl(m));
     const table = $("st-table"), body = $("st-body"), foot = $("st-foot");
+    const polygon = entry && entry.data && entry.data.polygon;
     $("st-sub").textContent = monthLabel(m);
     $("st-busy").hidden = !(entry && entry.pending);
     $("st-err").hidden = !(entry && entry.error);
     if (entry && entry.error) $("st-err").textContent = entry.error;
     if (!entry || !entry.data) {      // nothing to show for this month yet: keep the last table, dimmed, while counting
+      const otherMode = (table.dataset.poly === "1") !== !!vs.polygon;      // the old table is of the other mode: drop it
+      if (otherMode) body.replaceChildren(), foot.replaceChildren();
+      if (otherMode || (entry && entry.error)) { $("st-poly").hidden = true; $("st-ha-h").hidden = true; }
       table.dataset.stale = "1";
       table.hidden = !body.children.length || !!(entry && entry.error);
       return;
     }
-    table.hidden = false; table.dataset.stale = "0";
-    const { counts, nodata, total } = entry.data;
+    table.hidden = false; table.dataset.stale = "0"; table.dataset.poly = polygon ? "1" : "0";
+    const { counts, nodata, total, pixel_area_m2: px } = entry.data;
+    const haOf = polygon ? (n) => n * px : null;      // with a polygon each row also gets its area in hectares
+    $("st-ha-h").hidden = !polygon; $("st-poly").hidden = !polygon;
+    if (polygon) {
+      $("st-poly-area").textContent = fmtArea(polygon.area_m2);
+      $("st-poly-cls").textContent = fmtArea(total * px);
+      const cov = $("st-poly-cov"), c = entry.data.coverage;
+      cov.textContent = `coverage: ${fmtCoverage(c)}% of polygon has data`;
+      cov.dataset.low = c < 0.95 ? "1" : "0";
+    }
     const legend = new Map(d.legend.map((r) => [r.code, r]));
     const codes = [...new Set([...legend.keys(), ...Object.keys(counts).map(Number)])].sort((a, b) => a - b);
     body.replaceChildren(...codes.map((c) => {
       const row = legend.get(c), n = counts[c] || 0;
       return statRow(c, row ? row.name : `class ${c}`, row ? row.color : [125, 141, 134], n, total,
-        { unknown: !row, off: vs.hidden.has(c) });
+        { unknown: !row, off: vs.hidden.has(c), haOf });
     }));
     const t = el("tr"); t.append(el("td", ""), el("td", "", "Total classified"), el("td", "n", fmtInt(total)), el("td", "n", total ? "100.0" : "0.0"));
-    const nd = el("tr", "nd"); nd.append(el("td", ""), el("td", "", "No data (outside the area)"), el("td", "n", fmtInt(nodata)), el("td", "n", ""));
+    const nd = el("tr", "nd"); nd.append(el("td", ""), el("td", "", polygon ? "No data (inside the polygon)" : "No data (outside the area)"), el("td", "n", fmtInt(nodata)), el("td", "n", ""));
+    if (polygon) { t.append(el("td", "n", fmtHa(total * px))); nd.append(el("td", "n", fmtHa(nodata * px))); }
     foot.replaceChildren(t, nd);
   }
 
@@ -1153,17 +1171,37 @@
     const m = vs.data.months[vs.idx], url = statsUrl(m), seq = ++vs.statSeq;
     let entry = vs.stats.get(url);
     if (!entry || entry.error) { entry = { pending: true }; vs.stats.set(url, entry); }
-    else if (entry.data) { renderStats(); return; }
+    else if (entry.data) { if (!(vs.polygon && judgePolygon(entry))) renderStats(); return; }
     renderStats();
     if (!entry.promise) {
+      const polyId = vs.polygon && vs.polygon.id;
       entry.promise = fetch(url).then(async (r) => {
-        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `statistics request failed (${r.status})`);
+        if (!r.ok) {
+          const e = new Error((await r.json().catch(() => ({}))).detail || `statistics request failed (${r.status})`);
+          e.polygonProblem = r.headers.get("X-Polygon-Problem");      // "unknown" / "too-small": the polygon is the cause
+          throw e;
+        }
         return r.json();
-      }).then((data) => { entry.data = data; }, (e) => { entry.error = `${monthLabel(m)}: ${e.message}`; })
-        .finally(() => { entry.pending = false; entry.promise = null; });
+      }).then((data) => { entry.data = data; }, (e) => {
+        entry.error = `${monthLabel(m)}: ${e.message}`;
+        if (e.polygonProblem && polyId) entry.polygonProblem = { id: polyId, message: e.message };
+      }).finally(() => { entry.pending = false; entry.promise = null; });
     }
     await entry.promise;
-    if (viewer.open && vs.data && seq === vs.statSeq) renderStats();
+    if (!viewer.open || !vs.data) return;
+    if (vs.polygon && judgePolygon(entry)) return;      // the polygon was rejected and cleared; the whole-map table follows
+    if (seq === vs.statSeq) renderStats();
+  }
+  // The server's word on the polygon: unknown id or sub-pixel polygon, or (first response only) no data at all under it.
+  function judgePolygon(entry) {
+    const p = vs.polygon, bad = entry.polygonProblem;
+    if (bad && bad.id === p.id) { rejectPolygon(`${p.name}: ${bad.message}`); return true; }
+    const d = entry.data;
+    if (d && d.polygon && d.polygon.id === p.id && !p.judged) {
+      p.judged = true;
+      if (d.coverage === 0) { rejectPolygon(`${p.name}: no map data under the polygon (it lies outside the map, over missing data or over classes left out of the statistics)`); return true; }
+    }
+    return false;
   }
 
   // ---------- compare: From / To pair, picked by the rule or by hand, and the per-class table ----------
@@ -1613,7 +1651,18 @@
     showError("poly-err", msg && msg.error);
     showWarnings("poly-warn", msg && msg.warnings);
   }
-  function clearPolygon() { polySeq++; vs.polygon = null; renderPolygon(); }
+  function clearPolygon() {
+    polySeq++; vs.polygon = null; renderPolygon();
+    if (viewer.open && vs.data) loadStats();      // back to whole-map statistics
+  }
+  function rejectPolygon(error) { clearPolygon(); renderPolygon({ error }); }
+  function overlapsLoadedMaps(geojson) {      // cheap pre-check on the bounds the viewer already holds: [[s, w], [n, e]]
+    let w = Infinity, e = -Infinity, s = Infinity, n = -Infinity;      // plain loop: a 5 MB polygon has too many vertices to spread
+    for (const ring of polygonRings(geojson.type === "Feature" ? geojson.geometry : geojson)) {
+      for (const [x, y] of ring) { if (x < w) w = x; if (x > e) e = x; if (y < s) s = y; if (y > n) n = y; }
+    }
+    return vs.data.months.some((m) => !m.bounds || (w <= m.bounds[1][1] && e >= m.bounds[0][1] && s <= m.bounds[1][0] && n >= m.bounds[0][0]));
+  }
   async function loadPolygon(file) {
     const seq = ++polySeq;
     const fail = (error) => { if (seq === polySeq) renderPolygon({ error }); };
@@ -1624,9 +1673,11 @@
     try {
       const res = await postJSON("/api/stats-polygon", { geojson, filename: file.name });
       if (seq !== polySeq || !viewer.open) return;      // closed, cleared or replaced while the server worked
-      vs.polygon = { id: res.id, name: res.name, geojson: res.geojson, area_m2: res.area_m2 };
+      if (!overlapsLoadedMaps(res.geojson)) return fail(`${file.name}: the polygon does not overlap the loaded maps`);
+      vs.polygon = { id: res.id, name: res.name, geojson: res.geojson, area_m2: res.area_m2, judged: false };
       renderPolygon({ warnings: res.warnings });
       fitPolygon();
+      loadStats();
     } catch (e) { fail(`${file.name}: ${e.message}`); }
   }
   $("poly-load").addEventListener("click", () => $("poly-file").click());

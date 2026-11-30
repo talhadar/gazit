@@ -433,6 +433,11 @@ kbd { font: 600 10.5px var(--mono); padding: 1px 6px; border-radius: 5px; color:
 .poly-area { font-size: 10.5px; color: var(--ink-2); }
 .poly .st-err { margin: 8px 0 0; }
 .poly .cp-warn { margin: 8px 0 0; }
+.st-poly { margin: 0 0 10px; padding: 7px 9px; border: 1px solid var(--rule); border-radius: 6px; font-size: 11px; line-height: 1.5; }
+.st-poly p { margin: 0; display: flex; justify-content: space-between; gap: 10px; color: var(--ink-2); }
+.st-poly b { font-weight: 600; color: var(--ink); }
+.st-poly .st-cov { display: block; margin-top: 3px; padding-top: 3px; border-top: 1px dashed var(--rule); }
+.st-poly .st-cov[data-low="1"] { color: var(--ink); font-weight: 600; }
 .st-sub { margin: 0 0 8px; color: var(--ink-2); font-size: 11px; }
 .st-busy { margin: 6px 0; color: var(--accent); animation: pulse 1s infinite; }
 .st-err { margin: 6px 0; padding: 7px 11px; border-radius: 10px; color: var(--err); background: color-mix(in srgb, var(--err) 12%, transparent); box-shadow: 3px 0 0 var(--err) inset; line-height: 1.4; }
