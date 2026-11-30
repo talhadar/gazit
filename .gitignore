@@ -1,0 +1,19 @@
+# Python bytecode
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# models cache
+.cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+.env
+
+.DS_Store
+.vscode/
+.claude/
+prd/
+plans/

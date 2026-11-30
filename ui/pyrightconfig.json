@@ -1,0 +1,21 @@
+{
+  "extraPaths": [
+    "..",
+    "src",
+    "../src",
+    "../v2/src"
+  ],
+  "venvPath": "..",
+  "venv": ".venv",
+  "reportAttributeAccessIssue": "warning",
+  "reportArgumentType": "warning",
+  "reportCallIssue": "warning",
+  "reportOptionalMemberAccess": "warning",
+  "reportOptionalOperand": "warning",
+  "reportOptionalIterable": "warning",
+  "reportReturnType": "warning",
+  "reportAssignmentType": "warning",
+  "reportOperatorIssue": "warning",
+  "reportIndexIssue": "warning",
+  "reportUnhashable": "warning"
+}
