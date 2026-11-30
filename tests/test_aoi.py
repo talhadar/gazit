@@ -6,11 +6,94 @@ from shapely.geometry import box, shape
 from pyproj import Transformer
 
 from landcover import aoi as A
-from landcover.aoi import AoiError, GridTile, build_plan, month_plan, parse_aoi, select_tiles
+from landcover.aoi import (AoiError, GridTile, build_plan, geodesic_area_m2, month_plan, parse_aoi,
+                           parse_single_polygon, select_tiles)
 
 
 def poly(x0, y0, x1, y1):
     return {"type": "Polygon", "coordinates": [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]]}
+
+
+# ---- single polygon (statistics clip) --------------------------------------------------------
+
+def feat(geom, **props):
+    return {"type": "Feature", "properties": props, "geometry": geom}
+
+
+def test_single_polygon_accepts_bare_feature_collection_and_multipolygon():
+    g = poly(35, 31, 35.1, 31.1)
+    for obj in (g, feat(g), {"type": "FeatureCollection", "features": [feat(g)]}):
+        sp = parse_single_polygon(obj, "field.geojson")
+        assert sp.geometry.geom_type == "Polygon" and sp.geometry.area == pytest.approx(0.01)
+    holey = {"type": "Polygon", "coordinates": [poly(35, 31, 35.4, 31.4)["coordinates"][0],
+                                                poly(35.1, 31.1, 35.2, 31.2)["coordinates"][0]]}
+    multi = {"type": "MultiPolygon", "coordinates": [holey["coordinates"], poly(36, 31, 36.1, 31.1)["coordinates"]]}
+    sp = parse_single_polygon(multi, "islands.geojson")
+    assert sp.geometry.geom_type == "MultiPolygon" and sp.geometry.area == pytest.approx(0.16 - 0.01 + 0.01)
+
+
+def test_single_polygon_rejects_two_or_more_polygon_features():
+    fc = {"type": "FeatureCollection", "features": [feat(poly(35, 31, 35.1, 31.1)), feat(poly(36, 31, 36.1, 31.1)),
+                                                    feat(poly(37, 31, 37.1, 31.1))]}
+    with pytest.raises(AoiError, match="this file has 3 polygons; load one"):
+        parse_single_polygon(fc, "many.geojson")
+
+
+def test_single_polygon_with_no_polygon_is_a_clear_error():
+    with pytest.raises(AoiError, match="no polygon"):
+        parse_single_polygon({"type": "Point", "coordinates": [35, 31]}, "pt.geojson")
+
+
+def test_single_polygon_ignores_points_and_lines_with_a_warning():
+    fc = {"type": "FeatureCollection", "features": [
+        feat(poly(35, 31, 35.1, 31.1)), feat({"type": "Point", "coordinates": [35, 31]}),
+        feat({"type": "LineString", "coordinates": [[35, 31], [36, 32]]})]}
+    sp = parse_single_polygon(fc, "mixed.geojson")
+    assert sp.geometry.area == pytest.approx(0.01)
+    assert len(sp.warnings) == 1 and "Point" in sp.warnings[0] and "LineString" in sp.warnings[0]
+
+
+def test_single_polygon_honours_legacy_crs_and_rejects_unlabelled_projected_coordinates():
+    t = Transformer.from_crs("EPSG:4326", "EPSG:32636", always_xy=True)
+    x0, y0 = t.transform(35.0, 31.0)
+    x1, y1 = t.transform(35.1, 31.1)
+    crs = {"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::32636"}}
+    sp = parse_single_polygon({**poly(x0, y0, x1, y1), "crs": crs}, "utm.geojson")
+    assert sp.geometry.bounds == pytest.approx((35.0, 31.0, 35.1, 31.1), abs=5e-3)
+    with pytest.raises(AoiError, match="crs"):
+        parse_single_polygon(poly(x0, y0, x1, y1), "utm.geojson")
+
+
+def test_single_polygon_repairs_a_self_intersecting_polygon_with_a_warning():
+    bow = {"type": "Polygon", "coordinates": [[[35 + x, 31 + y] for x, y in [[0, 0], [1, 1], [1, 0], [0, 1], [0, 0]]]]}
+    sp = parse_single_polygon(bow, "bow.geojson")
+    assert sp.geometry.is_valid and sp.geometry.area > 0
+    assert any("repaired" in w for w in sp.warnings)
+
+
+def test_single_polygon_name_is_the_feature_name_else_the_file_name():
+    g = poly(35, 31, 35.1, 31.1)
+    assert parse_single_polygon(feat(g, name="North field"), "f.geojson").name == "North field"
+    assert parse_single_polygon(feat(g), "f.geojson").name == "f.geojson"
+    assert parse_single_polygon(g, "f.geojson").name == "f.geojson"
+    assert parse_single_polygon(feat(g, name="  "), "f.geojson").name == "f.geojson"
+
+
+def test_geodesic_area_matches_the_spherical_rectangle_formula():
+    import math
+    R = 6371008.8   # mean earth radius; the ellipsoid differs by < 0.5 %
+    expected = R * R * math.radians(0.1) * (math.sin(math.radians(31.1)) - math.sin(math.radians(31.0)))
+    assert geodesic_area_m2(box(35, 31, 35.1, 31.1)) == pytest.approx(expected, rel=5e-3)
+
+
+def test_geodesic_area_subtracts_holes_and_sums_parts():
+    whole = geodesic_area_m2(box(35, 31, 35.4, 31.4))
+    hole = geodesic_area_m2(box(35.1, 31.1, 35.2, 31.2))
+    island = geodesic_area_m2(box(36, 31, 36.1, 31.1))
+    holey = shape({"type": "Polygon", "coordinates": [poly(35, 31, 35.4, 31.4)["coordinates"][0],
+                                                      poly(35.1, 31.1, 35.2, 31.2)["coordinates"][0]]})
+    assert geodesic_area_m2(holey) == pytest.approx(whole - hole, rel=1e-6)
+    assert geodesic_area_m2(holey.union(box(36, 31, 36.1, 31.1))) == pytest.approx(whole - hole + island, rel=1e-6)
 
 
 # ---- parsing ---------------------------------------------------------------------------------

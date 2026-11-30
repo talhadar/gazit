@@ -1002,6 +1002,7 @@
   const ALPHA_STEP = 10;
   const vs = {            // viewer state
     data: null, idx: 0, alpha: 60, classOn: true, hidden: new Set(),
+    polygon: null,                     // {id, name, geojson, area_m2}: the registered clip polygon; never persisted
     layers: { cls: null }, retired: { cls: [] }, pending: 0, timer: null,
     stats: new Map(), statSeq: 0,      // per-map pixel counts by URL; only the newest request is painted
   };
@@ -1518,8 +1519,10 @@
       data = await r.json();
     } catch (e) { toast(e.message); return false; }
     if (!data.months.length) { toast("This job has no finished months to show yet."); return false; }
+    const keepPolygon = keepPath && viewer.open ? vs.polygon : null;   // adding months to the same area keeps it
     if (viewer.open) closeViewer();
     viewer.open = true; map.getContainer().classList.add("probing");
+    vs.polygon = keepPolygon; renderPolygon();
     vs.data = data; vs.hidden = new Set(); vs.stats = new Map(); $("st-body").replaceChildren(); $("st-foot").replaceChildren();
     pk.loadedArea = paths ? data.name : null;     // a loaded selection can be extended, within its own area
     if (keepPath) key = (data.months.find((m) => m.path === keepPath) || {}).key;
@@ -1552,7 +1555,47 @@
     setBusy(-vs.pending);
     $("viewer").hidden = true; $("legend").hidden = true; $("rail").hidden = true;
     vs.data = null; vs.stats = new Map(); cmp.cache = new Map(); cmp.seq++;
+    clearPolygon();
   }
+
+  // ---- the polygon strip: a single-polygon GeoJSON registered on the server, held in viewer state
+  const MAX_POLYGON_BYTES = 5 * 1024 * 1024;
+  let polySeq = 0;
+  function fmtArea(m2) {      // hectares, or square kilometres once the polygon is large
+    const ha = m2 / 1e4;
+    if (ha >= 1000) return `${(m2 / 1e6).toLocaleString("en-US", { maximumFractionDigits: 1 })} km²`;
+    return `${ha.toLocaleString("en-US", { maximumFractionDigits: ha < 10 ? 2 : ha < 100 ? 1 : 0 })} ha`;
+  }
+  function renderPolygon(msg) {
+    const p = vs.polygon;
+    $("poly-info").hidden = !p; $("poly-clear").hidden = !p;
+    if (p) {
+      $("poly-name").textContent = p.name; $("poly-name").title = p.name;
+      $("poly-area").textContent = fmtArea(p.area_m2);
+    }
+    $("poly-load").textContent = p ? "Replace" : "Load GeoJSON";
+    showError("poly-err", msg && msg.error);
+    showWarnings("poly-warn", msg && msg.warnings);
+  }
+  function clearPolygon() { polySeq++; vs.polygon = null; renderPolygon(); }
+  async function loadPolygon(file) {
+    const seq = ++polySeq;
+    const fail = (error) => { if (seq === polySeq) renderPolygon({ error }); };
+    if (file.size > MAX_POLYGON_BYTES) return fail(`${file.name}: file is too large (5 MB at most)`);
+    let geojson;
+    try { geojson = JSON.parse(await file.text()); }
+    catch (_) { return fail(`${file.name}: invalid JSON`); }
+    try {
+      const res = await postJSON("/api/stats-polygon", { geojson, filename: file.name });
+      if (seq !== polySeq || !viewer.open) return;      // closed, cleared or replaced while the server worked
+      vs.polygon = { id: res.id, name: res.name, geojson: res.geojson, area_m2: res.area_m2 };
+      renderPolygon({ warnings: res.warnings });
+    } catch (e) { fail(`${file.name}: ${e.message}`); }
+  }
+  $("poly-load").addEventListener("click", () => $("poly-file").click());
+  $("poly-file").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) loadPolygon(f); });
+  $("poly-clear").addEventListener("click", clearPolygon);
+
   $("v-close").addEventListener("click", closeViewer);
   $("v-month").addEventListener("input", (e) => gotoMonth(Number(e.target.value)));
   $("v-alpha").addEventListener("input", (e) => { setAlpha(Number(e.target.value)); if (!vs.classOn && vs.alpha > 0) setClassOn(true); });

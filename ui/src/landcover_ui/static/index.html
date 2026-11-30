@@ -219,6 +219,19 @@
         <button type="button" id="legend-all" class="btn btn-quiet">Show all</button>
       </aside>
       <aside class="stats" id="stats" aria-label="Class statistics">
+        <div class="poly" id="poly" aria-label="Polygon">
+          <div class="poly-row">
+            <button type="button" id="poly-load" class="btn">Load GeoJSON</button>
+            <input type="file" id="poly-file" accept=".geojson,.json,application/geo+json,application/json" hidden>
+            <div class="poly-info" id="poly-info" hidden>
+              <span class="poly-name mono" id="poly-name"></span>
+              <span class="poly-area mono" id="poly-area"></span>
+            </div>
+            <button type="button" id="poly-clear" class="btn btn-quiet" hidden>Clear</button>
+          </div>
+          <p class="st-err mono" id="poly-err" role="alert" hidden></p>
+          <ul class="cp-warn" id="poly-warn" hidden></ul>
+        </div>
         <div class="st-tabs" role="tablist" aria-label="Statistics">
           <button type="button" role="tab" id="st-tab-month" aria-selected="true" aria-controls="st-month">This month</button>
           <button type="button" role="tab" id="st-tab-compare" aria-selected="false" aria-controls="st-compare">Compare</button>

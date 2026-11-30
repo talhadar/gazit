@@ -18,9 +18,11 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from shapely.geometry import mapping
 
 from landcover.storage import Ref, read_all
-from landcover.aoi import GRID_PATH, AoiError, build_plan, check_every_months, parse_aoi
+from landcover.aoi import (GRID_PATH, AoiError, build_plan, check_every_months, geodesic_area_m2, parse_aoi,
+                           parse_single_polygon)
 
 from . import settings
 from . import classmap
@@ -29,6 +31,7 @@ from . import export
 from . import fsbrowse, s3browse
 from . import pairing
 from . import picker
+from . import polygons
 from . import places
 from . import rasters
 from . import render
@@ -43,6 +46,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_BASEMAPS = REPO_ROOT / "configs" / "basemaps.json"
 CONFIRM_ABOVE = 20  # composites to build before the UI asks for confirmation
 MAX_BODY_BYTES = 25 * 1024 * 1024
+MAX_POLYGON_BYTES = 5 * 1024 * 1024   # a polygon file for the statistics clip
 MAX_MAPS = 120       # class maps loaded into the viewer at once
 
 
@@ -177,6 +181,29 @@ def create_app(services: Services | None = None) -> FastAPI:
             raise AoiError("not valid JSON")
         aoi = parse_aoi(_json_body(obj) if isinstance(obj, dict) else {"type": "_invalid"})
         return {"aoi": aoi.geojson(), "bbox": list(aoi.geometry.bounds), "warnings": aoi.warnings}
+
+    @app.post("/api/stats-polygon")
+    async def register_stats_polygon(request: Request):
+        """Register the single polygon that clips the statistics. Body: ``{geojson, filename}``.
+
+        Stores the normalised WGS84 geometry under a content-hash id (idempotent, survives a restart).
+        """
+        raw = await request.body()
+        if len(raw) > MAX_POLYGON_BYTES:
+            raise HTTPException(413, "file is too large (5 MB at most)")
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            raise AoiError("invalid JSON")
+        body = _json_body(body)
+        if not isinstance(body.get("geojson"), dict):
+            raise HTTPException(422, "missing 'geojson'")
+        filename = body.get("filename")
+        sp = parse_single_polygon(body["geojson"], filename if isinstance(filename, str) else None)
+        pid = polygons.register(sp.geometry, sp.name)
+        feature = {"type": "Feature", "properties": {"name": sp.name}, "geometry": mapping(sp.geometry)}
+        return {"id": pid, "name": sp.name, "geojson": feature, "area_m2": geodesic_area_m2(sp.geometry),
+                "warnings": sp.warnings}
 
     def _plan_for(aoi, body: dict) -> dict:
         end = body.get("end")

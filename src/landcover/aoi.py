@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from pyproj import Transformer
+from pyproj import Geod, Transformer
 from shapely.geometry import MultiPolygon, Polygon, mapping, shape
 from shapely.geometry.base import BaseGeometry
 import shapely
@@ -66,23 +66,33 @@ def _crs_from_member(crs: Any) -> str | None:
     return None if code in (4326, 84) else f"EPSG:{code}"
 
 
-def _collect_polygons(obj: dict, crs: str | None, polys: list, dropped: list[str], depth: int = 0) -> None:
-    """Walk FeatureCollection / Feature / geometry (incl. GeometryCollection), collecting polygons."""
+def _collect_polygons(obj: dict, crs: str | None, polys: list, dropped: list[str], depth: int = 0,
+                      names: list | None = None, name: str | None = None) -> None:
+    """Walk FeatureCollection / Feature / geometry (incl. GeometryCollection), collecting polygons.
+
+    ``names``, when given, gets one entry per collected polygon: the ``name`` property of the feature it
+    sits in (None when it has none).
+    """
     if not isinstance(obj, dict) or depth > 20:
         raise AoiError("not a GeoJSON object")
     kind = obj.get("type")
     crs = _crs_from_member(obj["crs"]) if "crs" in obj else crs
     if kind == "FeatureCollection":
         for f in obj.get("features") or []:
-            _collect_polygons(f, crs, polys, dropped, depth + 1)
+            _collect_polygons(f, crs, polys, dropped, depth + 1, names, name)
     elif kind == "Feature":
+        props = obj.get("properties")
+        fname = props.get("name") if isinstance(props, dict) else None
+        fname = fname.strip() if isinstance(fname, str) and fname.strip() else name
         if obj.get("geometry"):
-            _collect_polygons(obj["geometry"], crs, polys, dropped, depth + 1)
+            _collect_polygons(obj["geometry"], crs, polys, dropped, depth + 1, names, fname)
     elif kind == "GeometryCollection":
         for g in obj.get("geometries") or []:
-            _collect_polygons(g, crs, polys, dropped, depth + 1)
+            _collect_polygons(g, crs, polys, dropped, depth + 1, names, name)
     elif kind in ("Polygon", "MultiPolygon"):
         polys.append((shape(obj), crs))
+        if names is not None:
+            names.append(name)
     elif kind in ("Point", "MultiPoint", "LineString", "MultiLineString"):
         dropped.append(kind)
     else:
@@ -106,6 +116,19 @@ def _only_polygons(g: BaseGeometry) -> BaseGeometry:
     return unary_union(polys) if polys else Polygon()
 
 
+def _dropped_warning(dropped: list[str]) -> list[str]:
+    if not dropped:
+        return []
+    counts = {k: dropped.count(k) for k in dict.fromkeys(dropped)}
+    return ["ignored non-polygon geometries: " + ", ".join(f"{n} x {k}" for k, n in counts.items())]
+
+
+def _check_lonlat(geom: BaseGeometry) -> None:
+    minx, miny, maxx, maxy = geom.bounds
+    if not (-180 <= minx and maxx <= 180 and -90 <= miny and maxy <= 90):
+        raise AoiError("coordinates are outside lon/lat range; declare the coordinate system with a crs member")
+
+
 def parse_aoi(obj: dict) -> Aoi:
     """Normalise GeoJSON (FeatureCollection, Feature or bare geometry) to one WGS84 polygon.
 
@@ -115,10 +138,7 @@ def parse_aoi(obj: dict) -> Aoi:
     polys: list = []
     dropped: list[str] = []
     _collect_polygons(obj, None, polys, dropped)
-    warnings: list[str] = []
-    if dropped:
-        counts = {k: dropped.count(k) for k in dict.fromkeys(dropped)}
-        warnings.append("ignored non-polygon geometries: " + ", ".join(f"{n} x {k}" for k, n in counts.items()))
+    warnings = _dropped_warning(dropped)
     if not polys:
         raise AoiError("the file contains no polygon" + (" (only points/lines)" if dropped else ""))
     parts = []
@@ -130,10 +150,56 @@ def parse_aoi(obj: dict) -> Aoi:
     union = _only_polygons(unary_union(parts))
     if union.is_empty or union.area == 0:
         raise AoiError("the polygons have no area")
-    minx, miny, maxx, maxy = union.bounds
-    if not (-180 <= minx and maxx <= 180 and -90 <= miny and maxy <= 90):
-        raise AoiError("coordinates are outside lon/lat range; declare the coordinate system with a crs member")
+    _check_lonlat(union)
     return Aoi(union, warnings)
+
+
+# --------------------------------------------------------------------------- single polygon
+
+@dataclass
+class SinglePolygon:
+    geometry: BaseGeometry  # Polygon or MultiPolygon, WGS84 lon/lat, valid
+    name: str
+    warnings: list[str] = field(default_factory=list)
+
+
+def parse_single_polygon(obj: dict, filename: str | None = None) -> SinglePolygon:
+    """Strict form of ``parse_aoi`` for the statistics clip: exactly one Polygon or MultiPolygon.
+
+    Same GeoJSON walk, legacy ``crs`` reprojection, repair and lon/lat check as ``parse_aoi``, but two or
+    more polygon features are an error rather than a union. The name is the feature's ``name`` property,
+    else ``filename``.
+    """
+    polys: list = []
+    names: list = []
+    dropped: list[str] = []
+    _collect_polygons(obj, None, polys, dropped, names=names)
+    warnings = _dropped_warning(dropped)
+    if not polys:
+        raise AoiError("the file contains no polygon" + (" (only points/lines)" if dropped else ""))
+    if len(polys) > 1:
+        raise AoiError(f"this file has {len(polys)} polygons; load one")
+    g = _to_wgs84(polys[0][0], polys[0][1])
+    if not g.is_valid:
+        g = make_valid(g)
+        warnings.append("the polygon was invalid (for example self-intersecting) and was repaired")
+    g = _only_polygons(g)
+    if g.is_empty or g.area == 0:
+        raise AoiError("the polygon has no area")
+    _check_lonlat(g)
+    return SinglePolygon(g, names[0] or (filename or "").strip() or "polygon", warnings)
+
+
+_GEOD = Geod(ellps="WGS84")
+
+
+def geodesic_area_m2(geom: BaseGeometry) -> float:
+    """Exact area of a WGS84 lon/lat Polygon or MultiPolygon on the ellipsoid, in square metres."""
+    def ring(r) -> float:
+        xs, ys = r.xy
+        return abs(_GEOD.polygon_area_perimeter(xs, ys)[0])
+    parts = geom.geoms if hasattr(geom, "geoms") else [geom]
+    return float(sum(ring(p.exterior) - sum(ring(h) for h in p.interiors) for p in parts))
 
 
 def load_aoi(path: "Path | str") -> Aoi:
