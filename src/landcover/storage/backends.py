@@ -6,7 +6,7 @@ import shutil
 import stat
 import tempfile
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -145,6 +145,7 @@ class S3Backend:
     client: Any
     bucket: str
     prefix: str = ""
+    cache: Any = field(default=None, compare=False, repr=False)  # storage.cache.Cache
 
     def _k(self, key: str) -> str:
         return "/".join(x for x in (self.prefix, key) if x)
@@ -179,6 +180,12 @@ class S3Backend:
     def commit_write(self, staged: Path, key: str) -> None:
         try:
             self.client.upload_file(str(staged), self.bucket, self._k(key))
+            if self.cache is not None:
+                self.cache.forget(self, key)
+                try:
+                    self.cache.populate(self, key, staged)  # write-through, best effort
+                except (OSError, ClientError):
+                    pass
         finally:
             self.abort_write(staged)
 
@@ -212,6 +219,8 @@ class S3Backend:
         if self.head(key) is None:
             return False
         self.client.delete_object(Bucket=self.bucket, Key=self._k(key))
+        if self.cache is not None:
+            self.cache.forget(self, key)
         return True
 
     def uri(self, key: str) -> str:

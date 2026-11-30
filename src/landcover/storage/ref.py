@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .backends import Backend, LocalBackend, ObjectInfo, S3Backend
+from .cache import get_cache
 from .credentials import make_s3_client
 from .config import LocalBackendSpec, S3BackendSpec, StorageConfig
 from .keys import validate_key
@@ -36,7 +37,7 @@ class Ref:
         validate_key(key, allow_empty=True)
         spec = config._spec(kind)
         be = config.backends[spec.backend]
-        return Ref(_backend(be), key, kind, config.kind_path(kind))
+        return Ref(_backend(be, config), key, kind, config.kind_path(kind))
 
     @staticmethod
     def parse(location: str | Path, config: StorageConfig | None = None) -> "Ref":
@@ -54,9 +55,9 @@ class Ref:
             spec = next((b for b in (config.backends.values() if config else ())
                          if isinstance(b, S3BackendSpec) and b.bucket == bucket), None)
             if spec is not None:
-                be = S3Backend(_client(spec), bucket)
+                be = S3Backend(_client(spec), bucket, cache=_cache(config))
             else:
-                be = S3Backend(make_s3_client(), bucket)
+                be = S3Backend(make_s3_client(), bucket, cache=_cache(config))
             return Ref(be, key)
         if "://" in s:
             if s.startswith("file://"):
@@ -119,6 +120,11 @@ class Ref:
     @contextmanager
     def read(self) -> Iterator[Path]:
         """Yield a local path for reading (the real file for local backends)."""
+        cache = getattr(self.backend, "cache", None)
+        if cache is not None:
+            with cache.open(self.backend, self._full) as p:
+                yield p
+            return
         path = self.backend.local_path(self._full)
         if path is not None:
             if self.stat() is None:
@@ -181,7 +187,11 @@ def _client(spec: S3BackendSpec) -> Any:
     return make_s3_client(profile=spec.profile, endpoint_url=spec.endpoint_url, region=spec.region)
 
 
-def _backend(spec: LocalBackendSpec | S3BackendSpec) -> Backend:
+def _cache(config: StorageConfig | None) -> Any:
+    return get_cache(config.resolved_cache_root, config.cache_max_gb) if config else None
+
+
+def _backend(spec: LocalBackendSpec | S3BackendSpec, config: StorageConfig) -> Backend:
     if isinstance(spec, LocalBackendSpec):
         return LocalBackend(spec.root)
-    return S3Backend(_client(spec), spec.bucket, spec.prefix)
+    return S3Backend(_client(spec), spec.bucket, spec.prefix, cache=_cache(config))
