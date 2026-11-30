@@ -1,0 +1,151 @@
+"""Typed artifact reference. The single public way to address stored artifacts."""
+from __future__ import annotations
+
+import json
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Iterator
+
+from .backends import Backend, LocalBackend, ObjectInfo
+from .config import StorageConfig
+from .keys import validate_key
+
+
+@dataclass(frozen=True)
+class RefListing:
+    objects: tuple["Ref", ...]
+    prefixes: tuple["Ref", ...]
+
+
+@dataclass(frozen=True)
+class Ref:
+    """``kind`` is None for location refs. ``key`` is relative to the kind root (or, for a
+    location ref, to the backend root). ``_base`` is the kind root's key inside the backend."""
+    backend: Backend
+    key: str
+    kind: str | None = None
+    _base: str = ""
+
+    # -- construction -------------------------------------------------------------------
+    @staticmethod
+    def of(config: StorageConfig, kind: str, key: str = "") -> "Ref":
+        validate_key(key, allow_empty=True)
+        spec = config._spec(kind)
+        be = config.backends[spec.backend]
+        if be.type != "local":
+            raise NotImplementedError(f"backend type {be.type!r} is not implemented yet")
+        return Ref(LocalBackend(be.root), key, kind, config.kind_path(kind))
+
+    @staticmethod
+    def parse(location: str | Path) -> "Ref":
+        """A location ref from a local path (``s3://`` URIs are not supported yet)."""
+        s = str(location)
+        if "://" in s:
+            if s.startswith("file://"):
+                s = s[len("file://"):]
+            else:
+                raise NotImplementedError(f"unsupported location scheme in {s!r}")
+        p = Path(s).expanduser().resolve()
+        root = Path(p.anchor)
+        key = "/".join(p.relative_to(root).parts)
+        return Ref(LocalBackend(root), key)
+
+    # -- naming -------------------------------------------------------------------------
+    @property
+    def _full(self) -> str:
+        return "/".join(x for x in (self._base, self.key) if x)
+
+    @property
+    def name(self) -> str:
+        return self.key.rsplit("/", 1)[-1]
+
+    @property
+    def suffix(self) -> str:
+        n = self.name
+        i = n.rfind(".")
+        return n[i:] if i > 0 else ""
+
+    @property
+    def uri(self) -> str:
+        return self.backend.uri(self._full)
+
+    def __str__(self) -> str:
+        return self.uri
+
+    def __truediv__(self, sub: str) -> "Ref":
+        validate_key(sub)
+        return replace(self, key=f"{self.key}/{sub}" if self.key else sub)
+
+    @property
+    def parent(self) -> "Ref":
+        if not self.key:
+            raise ValueError(f"{self} is a root and has no parent")
+        return replace(self, key=self.key.rpartition("/")[0])
+
+    def sibling(self, name: str) -> "Ref":
+        return self.parent / name
+
+    def with_suffix(self, suffix: str) -> "Ref":
+        if suffix and not suffix.startswith("."):
+            raise ValueError(f"invalid suffix {suffix!r}")
+        stem = self.name[: len(self.name) - len(self.suffix)]
+        return self.sibling(stem + suffix)
+
+    # -- operations ---------------------------------------------------------------------
+    def stat(self) -> ObjectInfo | None:
+        return self.backend.head(self._full)
+
+    def exists(self) -> bool:
+        return self.stat() is not None
+
+    @contextmanager
+    def read(self) -> Iterator[Path]:
+        """Yield a local path for reading (the real file for local backends)."""
+        path = self.backend.local_path(self._full)
+        if path is None or self.stat() is None:
+            raise FileNotFoundError(str(self))
+        yield path
+
+    @contextmanager
+    def write(self) -> Iterator[Path]:
+        """Yield a temp local path; the object is published only if the block exits cleanly."""
+        staged = self.backend.begin_write(self._full)
+        try:
+            yield staged
+            if not staged.exists():
+                raise FileNotFoundError(f"nothing was written to the staged path for {self}")
+        except BaseException:
+            self.backend.abort_write(staged)
+            raise
+        self.backend.commit_write(staged, self._full)
+
+    def read_text(self) -> str:
+        with self.read() as p:
+            return p.read_text(encoding="utf-8")
+
+    def write_text(self, text: str) -> None:
+        with self.write() as p:
+            p.write_text(text, encoding="utf-8")
+
+    def read_json(self) -> Any:
+        return json.loads(self.read_text())
+
+    def write_json(self, obj: Any, **kw: Any) -> None:
+        self.write_text(json.dumps(obj, **kw))
+
+    def put_if_absent(self, data: bytes) -> bool:
+        """Create the object only if absent. True if created, False if it already existed."""
+        return self.backend.put_if_absent(self._full, data)
+
+    def list(self, delimiter: bool = False) -> RefListing:
+        """Objects under this ref as a prefix; with ``delimiter`` only direct children, plus
+        the child "folders" as ``prefixes``."""
+        res = self.backend.list(self._full, delimiter)
+        cut = len(self._base) + 1 if self._base else 0
+        mk = lambda k: replace(self, key=k[cut:])  # noqa: E731
+        return RefListing(tuple(mk(k) for k in res.keys), tuple(mk(k) for k in res.prefixes))
+
+    def delete(self) -> bool:
+        """Delete this object. False if it did not exist."""
+        return self.backend.delete(self._full)
