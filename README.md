@@ -69,6 +69,18 @@ export CDSE_S3_SECRET_KEY=...
 
 או פרופיל ב-`~/.aws/credentials` (סעיף `[cdse]`) והעברת `--profile cdse`.
 
+**מפתחות bucket לארטיפקטים** (נפרדים מ-CDSE). מעתיקים את `.env.example` ל-`.env` (הקובץ אינו במעקב git) וממלאים:
+
+```
+LANDCOVER_S3_ACCESS_KEY=...
+LANDCOVER_S3_SECRET_KEY=...
+# אופציונלי, לאחסון תואם-S3 (MinIO, R2, Ceph): LANDCOVER_S3_ENDPOINT_URL, LANDCOVER_S3_REGION
+```
+
+סדר פתרון האישורים: משתני הסביבה / `.env` ← פרופיל בשם (`profile` ב-`storage.yaml`, שם בלבד, אף פעם לא סודות) ← שרשרת ברירת המחדל של boto3 (למשל תפקיד IAM). מיקום `s3://` מחוץ לסוגי הארטיפקטים המוגדרים משתמש באישורים של ה-backend המוגדר לאותו bucket, ובהיעדרו באישורים ברירת המחדל.
+
+**רשימת בדיקה ידנית — החלפת מפתחות CDSE:** קובץ `.env` היה בעבר במעקב git, ולכן המפתחות הישנים של CDSE נחשבים חשופים. יש ליצור מפתחות חדשים בחשבון Copernicus Data Space, לעדכן את `.env`, ולבטל את הישנים לפני הוספת מפתחות ה-bucket.
+
 **מיקומים:** הנתונים נשמרים ב-`./data` (אפשר לשנות עם `LANDCOVER_DATA`) והריצות ב-`./runs` (`LANDCOVER_RUNS`).
 
 כל הפקודות מורצות מתיקיית השורש כ-`uv run landcover <שלב> -c configs/v1.yaml ...`.

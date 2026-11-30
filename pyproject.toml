@@ -29,6 +29,7 @@ dev = [
     "ipykernel>=7.4.0",
     "jupyterlab>=4.6.5",
     "matplotlib>=3.11.2",
+    "moto[s3]>=5.2.6",
     "pytest>=8.0",
     "responses>=0.25",
 ]

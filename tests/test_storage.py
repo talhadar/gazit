@@ -156,7 +156,7 @@ def test_location_ref_from_local_path(tmp_path):
     ref.write_text("{}")
     assert (tmp_path / "in" / "aoi.geojson").read_text() == "{}"
     with pytest.raises(NotImplementedError):
-        Ref.parse("s3://bucket/key")
+        Ref.parse("gs://bucket/key")
 
 
 def test_folders_are_not_objects(storage_yaml):

@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterator
 
-from .backends import Backend, LocalBackend, ObjectInfo
-from .config import StorageConfig
+from .backends import Backend, LocalBackend, ObjectInfo, S3Backend
+from .credentials import make_s3_client
+from .config import LocalBackendSpec, S3BackendSpec, StorageConfig
 from .keys import validate_key
 
 
@@ -33,14 +36,28 @@ class Ref:
         validate_key(key, allow_empty=True)
         spec = config._spec(kind)
         be = config.backends[spec.backend]
-        if be.type != "local":
-            raise NotImplementedError(f"backend type {be.type!r} is not implemented yet")
-        return Ref(LocalBackend(be.root), key, kind, config.kind_path(kind))
+        return Ref(_backend(be), key, kind, config.kind_path(kind))
 
     @staticmethod
-    def parse(location: str | Path) -> "Ref":
-        """A location ref from a local path (``s3://`` URIs are not supported yet)."""
+    def parse(location: str | Path, config: StorageConfig | None = None) -> "Ref":
+        """A location ref from a local path, ``file://`` or ``s3://bucket/key`` URI.
+
+        An ``s3://`` location uses the credentials of the configured S3 backend for that
+        bucket (when ``config`` is given), else the default artifact credentials.
+        """
         s = str(location)
+        if s.startswith("s3://"):
+            bucket, _, key = s[len("s3://"):].partition("/")
+            if not bucket:
+                raise ValueError(f"invalid s3 location {s!r}: no bucket")
+            validate_key(key, allow_empty=True)
+            spec = next((b for b in (config.backends.values() if config else ())
+                         if isinstance(b, S3BackendSpec) and b.bucket == bucket), None)
+            if spec is not None:
+                be = S3Backend(_client(spec), bucket)
+            else:
+                be = S3Backend(make_s3_client(), bucket)
+            return Ref(be, key)
         if "://" in s:
             if s.startswith("file://"):
                 s = s[len("file://"):]
@@ -103,9 +120,18 @@ class Ref:
     def read(self) -> Iterator[Path]:
         """Yield a local path for reading (the real file for local backends)."""
         path = self.backend.local_path(self._full)
-        if path is None or self.stat() is None:
-            raise FileNotFoundError(str(self))
-        yield path
+        if path is not None:
+            if self.stat() is None:
+                raise FileNotFoundError(str(self))
+            yield path
+            return
+        tmp = Path(tempfile.mkdtemp(prefix=".dl-"))
+        try:
+            dest = tmp / (self.name or "object")
+            self.backend.download(self._full, dest)  # FileNotFoundError if missing
+            yield dest
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     @contextmanager
     def write(self) -> Iterator[Path]:
@@ -149,3 +175,13 @@ class Ref:
     def delete(self) -> bool:
         """Delete this object. False if it did not exist."""
         return self.backend.delete(self._full)
+
+
+def _client(spec: S3BackendSpec) -> Any:
+    return make_s3_client(profile=spec.profile, endpoint_url=spec.endpoint_url, region=spec.region)
+
+
+def _backend(spec: LocalBackendSpec | S3BackendSpec) -> Backend:
+    if isinstance(spec, LocalBackendSpec):
+        return LocalBackend(spec.root)
+    return S3Backend(_client(spec), spec.bucket, spec.prefix)
