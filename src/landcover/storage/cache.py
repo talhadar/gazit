@@ -176,6 +176,28 @@ class Cache:
         self.evict(keep=e.dir)
 
     # -- eviction -----------------------------------------------------------------------
+    def drop(self, backend: Any, key: str) -> int:
+        """Evict this one object's cache copy (never the S3 object). Returns bytes freed; 0 if it was not
+        cached or is in use."""
+        uri = backend.uri(key)
+        self.forget(backend, key)
+        d = self.root / hashlib.sha1(uri.encode()).hexdigest()[:24]
+        if not d.is_dir():
+            return 0
+        with _flock(d / "pin", fcntl.LOCK_EX, block=False) as free:
+            if not free:
+                return 0
+            with _flock(d / "lock", fcntl.LOCK_EX, block=False) as free2:
+                if not free2:
+                    return 0
+                freed = 0
+                for f in d.iterdir():
+                    if f.name not in ("lock", "pin"):
+                        if f.name == key.rsplit("/", 1)[-1]:
+                            freed = f.stat().st_size
+                        f.unlink(missing_ok=True)
+                return freed
+
     @staticmethod
     def _touch(e: _Entry) -> None:
         try:

@@ -410,9 +410,9 @@ def _default_composite_exists(tile: str, year: int, month: int) -> bool:
     return composite_path(tile, year, month).exists()
 
 
-def _default_composite_delete(tiles: list[str], year: int, month: int) -> list[tuple[Ref, int]]:
-    from landcover.composite_io import delete_month_composites
-    return delete_month_composites(tiles, year, month)
+def _default_composite_delete(tiles: list[str], year: int, month: int) -> list[tuple[Ref, int, str]]:
+    from landcover.composite_io import free_month_composites
+    return free_month_composites(tiles, year, month)
 
 
 class JobRunner:
@@ -486,15 +486,18 @@ class JobRunner:
         return argv
 
     def _cleanup(self, job: dict, year: int, month: int) -> None:
-        """Delete the month's composites (and their sidecars) once its class map exists."""
+        """Free the month's composites once its class map exists: delete local ones, evict cache copies of S3 ones."""
         tag = f"{year}-{month:02d}"
         try:
             gone = self._composite_delete(job["tiles"], year, month)
         except OSError as e:
             self.store.append_log(job["id"], f"could not delete composites {tag}: {e}")
             return
-        mb = sum(size for _, size in gone) / 1e6
-        self.store.append_log(job["id"], f"cleanup {tag}: deleted {len(gone)} file(s), freed {mb:.0f} MB")
+        for action in ("deleted", "evicted"):
+            sizes = [size for _, size, a in gone if a == action]
+            if sizes:
+                what = "file(s)" if action == "deleted" else "cached copy(ies) (S3 objects kept)"
+                self.store.append_log(job["id"], f"cleanup {tag}: {action} {len(sizes)} {what}, freed {sum(sizes) / 1e6:.0f} MB")
 
     # -- one month, two lanes -----------------------------------------------------------------
     def _finish(self, job: dict, m: dict) -> None:

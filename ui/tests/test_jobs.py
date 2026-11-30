@@ -37,7 +37,7 @@ class Fake:
     def delete(self, tiles, year, month):
         gone = [(t, year, month) for t in tiles]
         self.deleted.extend(gone)
-        return [(Path(f"{t}.tif"), 1_000_000) for t, _, _ in gone]
+        return [(Path(f"{t}.tif"), 1_000_000, "deleted") for t, _, _ in gone]
 
     def __call__(self, argv, log_path, cancel):
         args = argv[3:]
@@ -669,3 +669,12 @@ def wait_for(cond, timeout=5):
             return True
         time.sleep(0.01)
     return False
+
+
+def test_cleanup_log_says_evicted_for_s3_composites(env):
+    store, build = env
+    fake, runner = build()
+    runner._composite_delete = lambda tiles, y, m: [(Path("a.tif"), 2_000_000, "evicted")] * len(tiles)
+    job = runner.run_job(new_job(store)["id"])
+    log = (store.folder(job["id"]).local_path() / "job.log").read_text()
+    assert "cleanup 2024-01: evicted 2 cached copy(ies) (S3 objects kept), freed 4 MB" in log

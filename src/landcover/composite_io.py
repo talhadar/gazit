@@ -30,27 +30,24 @@ BOA_OFFSET = 1000
 OFFSET_FROM_BASELINE = 4.0
 
 
-def delete_month_composites(tiles: list[str], year: int, month: int) -> list[tuple[Ref, int]]:
-    """Free the disk of a month's full-tile composites: for every tile delete the composite and each sibling
-    sharing its stem (render PNGs, ``.aux.xml``...), except the small ``.stats.json``. Missing files are ignored.
-    Only composites on local storage are deleted (shared object storage is left alone).
-    Returns ``(ref, size in bytes)`` of everything deleted."""
-    deleted: list[tuple[Ref, int]] = []
+def free_month_composites(tiles: list[str], year: int, month: int) -> list[tuple[Ref, int, str]]:
+    """Free the disk of a month's full-tile composites, one ``.tif`` per tile (the ``.stats.json`` stays).
+    Backend-aware: a composite on local storage is deleted (``"deleted"``); one on shared object storage is
+    never deleted, only its local cache copy is dropped (``"evicted"``). Missing files are ignored.
+    Returns ``(ref, size in bytes, action)`` per file freed."""
+    freed: list[tuple[Ref, int, str]] = []
     for tile in tiles:
         tif = composite_path(tile, year, month)
-        if tif.local_path() is None:
+        if tif.local_path() is not None:
+            info = tif.stat()
+            if info is not None and tif.delete():
+                freed.append((tif, info.size, "deleted"))
             continue
-        keep = composite_stats_path(tile, year, month)
-        stem = tif.name[: -len(tif.suffix)]
-        for f in sorted(tif.parent.list(delimiter=True).objects, key=lambda r: r.key):
-            if f.key == keep.key or not f.name.startswith(stem + "."):
-                continue
-            info = f.stat()
-            if info is None:
-                continue
-            f.delete()
-            deleted.append((f, info.size))
-    return deleted
+        cache = getattr(tif.backend, "cache", None)
+        size = cache.drop(tif.backend, tif._full) if cache is not None else 0
+        if size:
+            freed.append((tif, size, "evicted"))
+    return freed
 
 
 def boa_offset(processing_baseline: str) -> int:
