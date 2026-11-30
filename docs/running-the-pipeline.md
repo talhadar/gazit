@@ -33,7 +33,7 @@ downloads go to the always-local cache area. Trained runs are stored under the `
 `--baseline`, `--parent-run`) pass its **run id** (e.g. `20260101T120000_ab12cd34`) or a full URI
 (`s3://bucket/runs/<id>`). `LANDCOVER_DATA`, `LANDCOVER_V2_SAMPLES` and `LANDCOVER_RUNS` no longer exist.
 
-**S3:** `configs/storage.s3.example.yaml` places artifacts on S3 (any mix per kind is allowed, e.g. runs on
+**S3:** `configs/storage.s3.example.yaml` (all-local: `configs/storage.local.example.yaml`) places artifacts on S3 (any mix per kind is allowed, e.g. runs on
 S3 and predictions local). Reads go through a local cache that is revalidated against the object's ETag, so a
 stage re-run with `--force` on another machine is picked up automatically. Path inputs (`--area`,
 `hand_labels.path`, `evaluation.test_set`, a `LANDCOVER_ESRI_URL` template) accept local paths or `s3://` URIs.
@@ -43,11 +43,9 @@ trainings never share a run (collisions get a `_1`, `_2`, ... suffix). The stora
 conditional writes; allocation fails loudly otherwise. A run's `manifest.json` is written last, and
 manifests refer to other runs by id (never by path).
 
-**Migrating old runs:** manifests written before the storage layer (path based, no `manifest_version`)
-are rejected with a clear error. Either retrain, or move the run folder into the `runs` location and
-add `"manifest_version": 2` to its `manifest.json` (and make `parent_run`, if present, the parent's run id).
-Old `runs/<id>/predictions*/` folders move to `predictions/<id>/` (v2: `predictions/<id>/single/`,
-`predictions/<refine_id>/refined/`).
+**Migrating from the old path-based layout** (moving data, runs and jobs, removed env vars, CDSE key
+rotation): see [`docs/migration.md`](migration.md). Example configs: `configs/storage.local.example.yaml`
+and `configs/storage.s3.example.yaml`.
 
 **Config:** `configs/v1.yaml` defines everything (tiles, year, classes, features, sampling,
 model). Pass it with `-c`. `--tiles` defaults to the 13 training tiles (the 3 held-out tiles

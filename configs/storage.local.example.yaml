@@ -1,0 +1,25 @@
+# Example storage.yaml with everything on the local disk. Copy it, adjust, and select it with
+# `--storage PATH` or LANDCOVER_STORAGE (settable in .env).
+#
+# Roots are resolved relative to THIS file, so results never depend on the directory you launch from.
+backends:
+  disk:
+    type: local
+    root: ./data                 # artifacts live under <this folder>/data/<kind>/...
+
+# kind -> backend (optionally {backend: ..., path: sub/path}; the default path is the kind name).
+# Every kind must be listed, and no two kinds may resolve to the same or overlapping location.
+artifacts:
+  scenes: disk
+  composites: disk
+  labels: disk
+  samples: disk
+  v2_samples: disk
+  runs: disk
+  predictions: disk
+  jobs: disk
+  overture: disk
+  land: disk
+
+cache_root: ./.cache/landcover   # raw band downloads and render/count caches (always local)
+cache_max_gb: 50

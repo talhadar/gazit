@@ -81,9 +81,11 @@ LANDCOVER_S3_SECRET_KEY=...
 
 **רשימת בדיקה ידנית — החלפת מפתחות CDSE:** קובץ `.env` היה בעבר במעקב git, ולכן המפתחות הישנים של CDSE נחשבים חשופים. יש ליצור מפתחות חדשים בחשבון Copernicus Data Space, לעדכן את `.env`, ולבטל את הישנים לפני הוספת מפתחות ה-bucket.
 
+**מעבר מהמבנה הישן** (העברת נתונים, ריצות ומשימות, משתני סביבה שהוסרו, החלפת מפתחות CDSE): ראו `docs/migration.md`. אחסון S3 דורש תמיכה בכתיבה מותנית (`If-None-Match`).
+
 **מיקומים:** הנתונים נשמרים לפי `storage.yaml` (‏`--storage` או `LANDCOVER_STORAGE`; בלי זה הפקודות נכשלות מיד) הריצות תחת סוג ה-`runs` והתחזיות תחת `predictions/<run_id>/`; בכל פקודה ריצה מצוינת במזהה (run id) או ב-URI מלא. המשתנים `LANDCOVER_DATA`, `LANDCOVER_V2_SAMPLES` ו-`LANDCOVER_RUNS` הוסרו.
 
-**S3:** דוגמה ל-`storage.yaml` עם ארטיפקטים ב-S3 נמצאת ב-`configs/storage.s3.example.yaml` (אפשר לערבב מיקומים לפי סוג). קלטי נתיב (`--area`, `hand_labels.path`, `evaluation.test_set`, תבנית `LANDCOVER_ESRI_URL`) מקבלים גם URI מסוג `s3://`.
+**S3:** דוגמה ל-`storage.yaml` מקומי לגמרי נמצאת ב-`configs/storage.local.example.yaml`, ועם ארטיפקטים ב-S3 ב-`configs/storage.s3.example.yaml` (אפשר לערבב מיקומים לפי סוג). קלטי נתיב (`--area`, `hand_labels.path`, `evaluation.test_set`, תבנית `LANDCOVER_ESRI_URL`) מקבלים גם URI מסוג `s3://`.
 
 כל הפקודות מורצות מתיקיית השורש כ-`uv run landcover <שלב> -c configs/v1.yaml ...`.
 **כל שלב אידמפוטנטי:** הרצה חוזרת מדלגת על פלטים שכבר קיימים, וריצה שנקטעה ממשיכה מהמקום שבו נעצרה.
@@ -361,24 +363,27 @@ ui/run.sh --port 8765 --open       # ב-Windows: ui\run.cmd
 
 ## מבנה תיקיות הנתונים
 
+כל סוג ארטיפקט נשמר במקום שהוגדר ב-`storage.yaml` (תיקייה מקומית או תחילית S3 בשם הסוג):
+
 ```
-data/
-  scenes/<tile>/        טבלאות סצנות (search)
-  composites/<tile>/    קומפוזיטים חודשיים + stats.json
-  labels/<tile>/        תוויות קונצנזוס (ובנוסף תוויות building של v2)
-  samples/              טבלאות דגימה (parquet)
-  overture/<release>/   מטמון Overture
-  jobs/<name>/          משימות AOI והתוצאות שלהן
-runs/
-  <timestamp>_<hash>/   ריצת v1: model, manifest, cv_metrics, predictions, evaluation
-  v2_*/  v2b_*/         ריצות שלב 1 ושלב 2
+scenes/<tile>_<year>.json   טבלאות סצנות (search)
+composites/<tile>/          קומפוזיטים חודשיים + stats.json
+labels/<tile>/              תוויות קונצנזוס (ובנוסף תוויות building של v2)
+samples/  v2_samples/       טבלאות דגימה (parquet)
+runs/<run_id>/              model, manifest, cv_metrics (v2: ‏v2_*, ‏v2b_*)
+predictions/<run_id>/       תחזיות (v2: ‏single/ ו-refined/)
+jobs/<name>/                משימות AOI (job.json, job.log)
+overture/<release>/         חילוצי Overture
+land/                       מסכת היבשה
 ```
 
-תיקיות `data` ו-`runs` אינן נכנסות ל-git.
+מטמון הקריאות מ-S3 והורדות הערוצים הגולמיים נשמרים תמיד מקומית ב-`cache_root`.
+תיקיות הנתונים אינן נכנסות ל-git.
 
 ## תיעוד נוסף
 
 - `docs/running-the-pipeline.md` – הפקודות המלאות, כולל פתרון תקלות
+- `docs/migration.md` – מעבר לשכבת האחסון (נתונים, ריצות, משימות, משתני סביבה)
 - `docs/classes.md`, ‏`docs/classes-and-v2.md` – קודי המחלקות וההיררכיה
 - `v2/README.md` – פירוט מודל v2 ושלב 2 והתוצאות העדכניות
 - `prd/`, ‏`plans/` – מסמכי דרישות ותוכניות מימוש לפיצ'רי ה-UI
