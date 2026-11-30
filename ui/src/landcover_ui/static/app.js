@@ -999,6 +999,8 @@
   // (an image overlay with the server's bounds) and faded. Images are never shown.
   map.createPane("clsimg").style.zIndex = 260;
   map.getPane("clsimg").classList.add("leaflet-clsimg-pane");
+  map.createPane("polyveil").style.zIndex = 270;        // dims everything outside the stats polygon, over the class layer
+  map.createPane("polyline").style.zIndex = 440;        // the polygon outline, above the class layer and the veil
   const ALPHA_STEP = 10;
   const vs = {            // viewer state
     data: null, idx: 0, alpha: 60, classOn: true, hidden: new Set(),
@@ -1509,6 +1511,11 @@
     probe.popup = probe.outline = probe.latlng = null;
   });
 
+  function viewerFit() {      // padding that keeps the fitted area clear of the floating panel and the dock
+    const wide = window.innerWidth > 820;
+    return { paddingTopLeft: [wide ? 440 : 40, 70], paddingBottomRight: [wide ? 320 : 40, wide ? 230 : 190] };
+  }
+
   async function openViewer(jobId, key, paths, keepPath) {
     let data;
     try {
@@ -1540,8 +1547,7 @@
     $("viewer").hidden = false; $("legend").hidden = !data.legend.length; $("rail").hidden = false;
 
     // fit to the area, clear of the floating control panel and the viewer dock
-    const wide = window.innerWidth > 820;
-    map.fitBounds(data.months[vs.idx].bounds, { paddingTopLeft: [wide ? 440 : 40, 70], paddingBottomRight: [wide ? 320 : 40, wide ? 230 : 190] });
+    map.fitBounds(data.months[vs.idx].bounds, viewerFit());
     showMonth();
     $("v-month").focus({ preventScroll: true });
     return true;
@@ -1566,8 +1572,39 @@
     if (ha >= 1000) return `${(m2 / 1e6).toLocaleString("en-US", { maximumFractionDigits: 1 })} km²`;
     return `${ha.toLocaleString("en-US", { maximumFractionDigits: ha < 10 ? 2 : ha < 100 ? 1 : 0 })} ha`;
   }
+  // ---- the polygon on the map: an outline and a veil, both drawn in the browser (the class PNG is never re-rendered)
+  // The veil is one path: a world rectangle plus every polygon ring, filled even-odd, so the polygon is a hole in the
+  // veil, a hole in the polygon is veiled again, and an island inside that hole is clear.
+  const polyRenderers = { veil: L.svg({ pane: "polyveil" }), line: L.svg({ pane: "polyline" }) };
+  const WORLD_RING = [[-85.06, -180], [-85.06, 180], [85.06, 180], [85.06, -180]];   // [lat, lng]: the Web-Mercator extent
+  const polyMap = { src: null, group: null };
+  const polygonRings = (g) => g.type === "Polygon" ? g.coordinates : g.type === "MultiPolygon" ? g.coordinates.flat() : [];
+  const veilLatLngs = (g) => [WORLD_RING, ...polygonRings(g).map((ring) => ring.map(([x, y]) => [y, x]))];
+  function syncPolygonLayers() {
+    const p = vs.polygon;
+    if (polyMap.src === p) return;
+    if (polyMap.group) map.removeLayer(polyMap.group);
+    polyMap.src = p; polyMap.group = polyMap.line = null;
+    if (!p) return;
+    const geometry = p.geojson.type === "Feature" ? p.geojson.geometry : p.geojson;
+    const veil = L.polygon(veilLatLngs(geometry), {
+      pane: "polyveil", renderer: polyRenderers.veil, interactive: false, stroke: false,
+      fillColor: "#fff", fillOpacity: 0.42, fillRule: "evenodd",
+    });
+    const line = L.geoJSON(geometry, {
+      pane: "polyline", renderer: polyRenderers.line, interactive: false,
+      style: { color: "#ffd24a", weight: 2.5, opacity: 1, fill: false, lineJoin: "round" },
+    });
+    polyMap.group = L.layerGroup([veil, line]).addTo(map);
+    polyMap.line = line;
+  }
+  function fitPolygon() {
+    if (polyMap.group && polyMap.line) map.fitBounds(polyMap.line.getBounds(), viewerFit());
+  }
+
   function renderPolygon(msg) {
     const p = vs.polygon;
+    syncPolygonLayers();
     $("poly-info").hidden = !p; $("poly-clear").hidden = !p;
     if (p) {
       $("poly-name").textContent = p.name; $("poly-name").title = p.name;
@@ -1589,6 +1626,7 @@
       if (seq !== polySeq || !viewer.open) return;      // closed, cleared or replaced while the server worked
       vs.polygon = { id: res.id, name: res.name, geojson: res.geojson, area_m2: res.area_m2 };
       renderPolygon({ warnings: res.warnings });
+      fitPolygon();
     } catch (e) { fail(`${file.name}: ${e.message}`); }
   }
   $("poly-load").addEventListener("click", () => $("poly-file").click());
