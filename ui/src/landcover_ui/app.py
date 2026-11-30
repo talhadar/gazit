@@ -809,61 +809,86 @@ def create_app(services: Services | None = None) -> FastAPI:
         return _compare(a, b, poly)[0]
 
     # ------------------------------------------------------------------ exports
+    def ym(side: dict) -> str:
+        """The month of a resolved side as ``YYYYMM`` for file names, or its label when it has no month."""
+        return f"{side['ym'][0]}{side['ym'][1]:02d}" if side["ym"] else side["label"]
+
     @app.get("/api/export/excel")
-    def export_excel(a: str, b: str, m: list[str] = Query(default=[]), how: str = "rule", note: str = ""):
+    def export_excel(a: str, b: str, m: list[str] = Query(default=[]), how: str = "rule", note: str = "",
+                     poly: str | None = None):
         """Workbook for the From/To pair ``a``/``b`` plus the time series of every loaded map ``m``.
 
-        Built from the same results the compare panel shows. ``how`` is ``rule`` or ``hand``.
+        Built from the same results the compare panel shows. ``how`` is ``rule`` or ``hand``. With ``poly`` (a registered
+        statistics polygon id) every number is clipped to it and the workbook says so: name, area, coverage, geometry, hectares.
         """
         if how not in export.HOW:
             raise HTTPException(422, "how must be 'rule' or 'hand'")
         if len(m) > MAX_MAPS:
             raise HTTPException(422, f"at most {MAX_MAPS} class maps can be exported together")
-        result, sides = _compare(a, b)
+        result, sides = _compare(a, b, poly)
         refs = list(dict.fromkeys([a, b, *m]))
         loaded = []
         for ref in refs:
             side = sides[0] if ref == a else sides[1] if ref == b else _compare_side(ref)
             if side["area"] != sides[0]["area"]:
                 raise HTTPException(422, "class maps of different areas cannot be exported together")
-            st = _stats(side["path"])
+            st = _stats(side["path"], poly)
             names = {r["code"]: r["name"] for r in side["legend"]}
             loaded.append({"label": side["label"], "job": side["job"], "total": st["total"], "nodata": st["nodata"],
                            "ym": side["ym"] or (9999, 99),
+                           **({"coverage": st["coverage"], "pixel_area_m2": st["pixel_area_m2"]} if poly else {}),
                            "classes": [{"code": c, "name": names.get(c, f"class {c}"), "pixels": n,
                                         "pct": n / st["total"] * 100 if st["total"] else 0.0}
                                        for c, n in sorted((int(k), v) for k, v in st["counts"].items())]})
         loaded.sort(key=lambda x: (x["ym"], x["job"]))
-        data = export.build_workbook({"area": sides[0]["area"], "how": how, "note": note[:500], "loaded": loaded},
-                                     loaded, result)
-        ym = lambda s: f"{s['ym'][0]}{s['ym'][1]:02d}" if s["ym"] else s["label"]    # noqa: E731
-        name = export.file_name(sides[0]["area"], ym(sides[0]), ym(sides[1]))
+        info = {"area": sides[0]["area"], "how": how, "note": note[:500], "loaded": loaded}
+        if poly:
+            info["polygon"] = _export_polygon(result)
+        data = export.build_workbook(info, loaded, result)
+        name = export.file_name(sides[0]["area"], ym(sides[0]), ym(sides[1]), info.get("polygon", {}).get("name"))
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="{name}"',
                                  "Access-Control-Expose-Headers": "Content-Disposition"})
 
-    def _chart_response(data: bytes, kind: str, sides: list[dict]) -> Response:
-        ym = lambda s: f"{s['ym'][0]}{s['ym'][1]:02d}" if s["ym"] else s["label"]    # noqa: E731
-        name = export.chart_file_name(kind, sides[0]["area"], ym(sides[0]), ym(sides[1]))
+    def _export_polygon(result: dict) -> dict:
+        """The polygon of a clipped compare result as the export builders want it: ``{name, area_m2, geojson}``."""
+        poly = result["polygon"]
+        return {"name": poly["name"], "area_m2": poly["area_m2"], "geojson": polygons.load(poly["id"])["geometry"]}
+
+    def _chart_info(sides: list[dict], result: dict) -> dict:
+        info = {"area": sides[0]["area"]}
+        if "polygon" in result:
+            info["polygon"] = {"name": result["polygon"]["name"]}
+        return info
+
+    def _chart_response(data: bytes, kind: str, sides: list[dict], result: dict) -> Response:
+        name = export.chart_file_name(kind, sides[0]["area"], ym(sides[0]), ym(sides[1]),
+                                      result.get("polygon", {}).get("name"))
         return Response(data, media_type="image/png",
                         headers={"Content-Disposition": f'attachment; filename="{name}"',
                                  "Access-Control-Expose-Headers": "Content-Disposition"})
 
     @app.get("/api/export/bar")
-    def export_bar(a: str, b: str):
-        """Grouped bar chart PNG (From vs To percent per class, class colours) for the pair ``a``/``b``."""
-        result, sides = _compare(a, b)
-        return _chart_response(export.build_bar_chart({"area": sides[0]["area"]}, result), "bars", sides)
+    def export_bar(a: str, b: str, poly: str | None = None):
+        """Grouped bar chart PNG (From vs To percent per class, class colours) for the pair ``a``/``b``.
+
+        With ``poly`` the bars count only pixels inside that registered polygon and the title says so.
+        """
+        result, sides = _compare(a, b, poly)
+        return _chart_response(export.build_bar_chart(_chart_info(sides, result), result), "bars", sides, result)
 
     @app.get("/api/export/flow")
-    def export_flow(a: str, b: str):
-        """Flow chart PNG of the transitions for the pair ``a``/``b``; 422 with the reason when the grids differ."""
-        result, sides = _compare(a, b)
+    def export_flow(a: str, b: str, poly: str | None = None):
+        """Flow chart PNG of the transitions for the pair ``a``/``b``; 422 with the reason when the grids differ.
+
+        With ``poly`` only pixels inside that registered polygon are in the ribbons and the title says so.
+        """
+        result, sides = _compare(a, b, poly)
         try:
-            data = export.build_flow_chart({"area": sides[0]["area"]}, result)
+            data = export.build_flow_chart(_chart_info(sides, result), result)
         except ValueError as e:
             raise HTTPException(422, f"No flow chart: {e}")
-        return _chart_response(data, "flow", sides)
+        return _chart_response(data, "flow", sides, result)
 
     @app.get("/api/raster/inspect")
     def raster_inspect(path: str, lat: float, lng: float):

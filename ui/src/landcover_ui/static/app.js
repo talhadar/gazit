@@ -1358,8 +1358,13 @@
         q.set("note", $("cp-note").textContent);
       }
       const route = { xlsx: "excel", bar: "bar", flow: "flow" }[kind];
-      const r = await fetch(`/api/export/${route}?${q}`);
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `export failed (${r.status})`);
+      const polyId = vs.polygon && vs.polygon.id;
+      const r = await fetch(`/api/export/${route}?${q}${polyParam()}`);      // with a polygon the file describes only what is inside it
+      if (!r.ok) {
+        const message = (await r.json().catch(() => ({}))).detail || `export failed (${r.status})`;
+        if (r.headers.get("X-Polygon-Problem") && polyId && vs.polygon && vs.polygon.id === polyId) rejectPolygon(`${vs.polygon.name}: ${message}`);
+        throw new Error(message);
+      }
       const name = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "")?.[1] || (kind === "xlsx" ? "comparison.xlsx" : `${kind}.png`);
       const url = URL.createObjectURL(await r.blob());
       const a = el("a"); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();

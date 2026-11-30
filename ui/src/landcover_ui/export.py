@@ -10,7 +10,9 @@ Every count and percentage is stored as a number.
 """
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import re
 from datetime import datetime
 
@@ -23,14 +25,35 @@ HEAD_FONT = Font(bold=True, color="FFFFFF")
 HEAD_FILL = PatternFill("solid", fgColor="2F4F3E")
 DIAG_FILL = PatternFill("solid", fgColor="E6E0CC")
 INT_FMT, PCT_FMT, PP_FMT = "#,##0", "0.00", "+0.00;-0.00;0.00"
+M2_PER_HA = 10_000
+HA_FMT, HA_DELTA_FMT = "#,##0.00", "+#,##0.00;-#,##0.00;0.00"
 HOW = {"rule": "By the pair rule", "hand": "Chosen by hand"}
 
 
-def file_name(area: str, from_label: str, to_label: str) -> str:
-    """``<area>_<from>_<to>.xlsx`` with anything unsafe in a file name replaced; labels are ``YYYY-MM`` or free text."""
+COUNTING_RULE = "Pixel centre inside polygon"
+CELL_LIMIT = 32000          # a cell holds 32 767 characters; longer text is continued in the rows after it
+
+
+def polygon_slug(name: str) -> str:
+    """A polygon's display name as a file-name suffix: no extension, ASCII letters, digits, ``.``, ``_`` and ``-`` only
+    (the name travels in a Content-Disposition header, which must be latin-1). A name with none of those gets a short hash."""
+    stem = re.sub(r"\.(geo)?json$", "", str(name), flags=re.I)
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-._")
+    return slug or "polygon-" + hashlib.sha1(str(name).encode()).hexdigest()[:6]      # a non-Latin name stays tellable apart
+
+
+def file_name(area: str, from_label: str, to_label: str, polygon: str | None = None) -> str:
+    """``<area>_<from>_<to>[_<polygon>].xlsx`` with anything unsafe in a file name replaced; labels are ``YYYY-MM`` or free text."""
     def clean(s: str) -> str:
         return re.sub(r"[^\w.-]+", "-", str(s)).strip("-.") or "map"
-    return f"{clean(area)}_{clean(from_label)}_to_{clean(to_label)}.xlsx"
+    suffix = f"_{polygon_slug(polygon)}" if polygon is not None else ""
+    return f"{clean(area)}_{clean(from_label)}_to_{clean(to_label)}{suffix}.xlsx"
+
+
+def geojson_cells(geometry: dict, limit: int = CELL_LIMIT) -> list[str]:
+    """The compact GeoJSON text, in one piece, or in consecutive pieces when it will not fit in a cell."""
+    text = json.dumps(geometry, separators=(",", ":"))
+    return [text[i:i + limit] for i in range(0, len(text), limit)] or [""]
 
 
 def _header(ws, row: int, names: list[str]) -> None:
@@ -47,6 +70,7 @@ def _widths(ws, widths: list[int]) -> None:
 
 def _info(ws, info: dict, cmp: dict) -> None:
     t = cmp["transitions"]
+    poly = info.get("polygon")
     rows: list[tuple[str, object]] = [
         ("Area", info["area"]),
         ("Exported", datetime.now().strftime("%Y-%m-%d %H:%M")),
@@ -60,6 +84,14 @@ def _info(ws, info: dict, cmp: dict) -> None:
         ("Classified pixels, From", cmp["from"]["total"]), ("Classified pixels, To", cmp["to"]["total"]),
         ("No-data pixels, From", cmp["from"]["nodata"]), ("No-data pixels, To", cmp["to"]["nodata"]),
     ]
+    if poly:
+        rows += [("Polygon", poly["name"]), ("Polygon area (ha)", poly["area_m2"] / M2_PER_HA),
+                 ("Counting rule", COUNTING_RULE)]
+        rows += [(f"Polygon coverage, {m['label']} (%)", m["coverage"] * 100)
+                 for m in info["loaded"] if m.get("coverage") is not None]
+        pieces = geojson_cells(poly["geojson"])
+        rows += [("Polygon GeoJSON" if i == 0 else f"Polygon GeoJSON (continued, part {i + 1} of {len(pieces)})", piece)
+                 for i, piece in enumerate(pieces)]
     if t["available"]:
         rows += [("Pixels compared", t["total"]),
                  ("Pixels left out (no data in one or both maps)", t["excluded"])]
@@ -75,30 +107,44 @@ def _info(ws, info: dict, cmp: dict) -> None:
         b.alignment = Alignment(wrap_text=True, vertical="top", horizontal="left")
         if isinstance(v, int):
             b.number_format = INT_FMT
+        elif isinstance(v, float):
+            b.number_format = PCT_FMT
     _widths(ws, [44, 90])
 
 
-def _series(ws, series: list[dict]) -> None:
-    _header(ws, 1, ["Month", "Job", "Code", "Class", "Pixels", "% of classified", "Classified pixels", "No-data pixels"])
+def _series(ws, series: list[dict], hectares: bool = False) -> None:
+    """With ``hectares`` (a polygon is set) every row also gets its area, pixels x the month's pixel area, in the last column."""
+    _header(ws, 1, ["Month", "Job", "Code", "Class", "Pixels", "% of classified", "Classified pixels", "No-data pixels"]
+            + (["Area (ha)"] if hectares else []))
     r = 2
     for m in series:
         for c in m["classes"]:
             vals = [m["label"], m["job"], c["code"], c["name"], c["pixels"], c["pct"], m["total"], m["nodata"]]
+            if hectares:
+                vals.append(c["pixels"] * m["pixel_area_m2"] / M2_PER_HA)
             for i, v in enumerate(vals, 1):
                 cell = ws.cell(row=r, column=i, value=v)
-                cell.number_format = {5: INT_FMT, 6: PCT_FMT, 7: INT_FMT, 8: INT_FMT}.get(i, "General")
+                cell.number_format = {5: INT_FMT, 6: PCT_FMT, 7: INT_FMT, 8: INT_FMT, 9: HA_FMT}.get(i, "General")
             r += 1
     ws.freeze_panes = "A2"
-    _widths(ws, [14, 28, 8, 28, 14, 16, 18, 16])
+    _widths(ws, [14, 28, 8, 28, 14, 16, 18, 16] + ([14] if hectares else []))
 
 
-def _comparison(ws, cmp: dict) -> None:
+def _comparison(ws, cmp: dict, hectares: bool = False) -> None:
+    """With ``hectares`` three columns follow: the area of each side and the change (To minus From), each side by its own pixel area."""
     f, t = cmp["from"]["label"], cmp["to"]["label"]
-    _header(ws, 1, ["Code", "Class", f"Pixels {f}", f"% {f}", f"Pixels {t}", f"% {t}", "Change (pixels)", "Change (pp)"])
+    ha_f = cmp["from"].get("pixel_area_m2", 0) / M2_PER_HA
+    ha_t = cmp["to"].get("pixel_area_m2", 0) / M2_PER_HA
+    _header(ws, 1, ["Code", "Class", f"Pixels {f}", f"% {f}", f"Pixels {t}", f"% {t}", "Change (pixels)", "Change (pp)"]
+            + ([f"Area {f} (ha)", f"Area {t} (ha)", "Change (ha)"] if hectares else []))
     for r, c in enumerate(cmp["classes"], 2):
         vals = [c["code"], c["name"], c["from"]["pixels"], c["from"]["pct"], c["to"]["pixels"], c["to"]["pct"],
                 c["d_pixels"], c["d_pp"]]
         fmts = [None, None, INT_FMT, PCT_FMT, INT_FMT, PCT_FMT, "+#,##0;-#,##0;0", PP_FMT]
+        if hectares:
+            a, b = c["from"]["pixels"] * ha_f, c["to"]["pixels"] * ha_t
+            vals += [a, b, b - a]
+            fmts += [HA_FMT, HA_FMT, HA_DELTA_FMT]
         for i, (v, fm) in enumerate(zip(vals, fmts), 1):
             cell = ws.cell(row=r, column=i, value=v)
             if fm:
@@ -111,8 +157,12 @@ def _comparison(ws, cmp: dict) -> None:
     ws.cell(row=n + 1, column=2, value="No data")
     ws.cell(row=n + 1, column=3, value=cmp["from"]["nodata"]).number_format = INT_FMT
     ws.cell(row=n + 1, column=5, value=cmp["to"]["nodata"]).number_format = INT_FMT
+    if hectares:
+        a, b = cmp["from"]["total"] * ha_f, cmp["to"]["total"] * ha_t
+        for col, v, fm in ((9, a, HA_FMT), (10, b, HA_FMT), (11, b - a, HA_DELTA_FMT)):
+            ws.cell(row=n, column=col, value=v).number_format = fm
     ws.freeze_panes = "A2"
-    _widths(ws, [8, 28, 16, 12, 16, 12, 16, 14])
+    _widths(ws, [8, 28, 16, 12, 16, 12, 16, 14] + ([18, 18, 14] if hectares else []))
 
 
 def _matrix(ws, cmp: dict, names: dict[int, str], percent: bool) -> None:
@@ -149,16 +199,20 @@ def _matrix(ws, cmp: dict, names: dict[int, str], percent: bool) -> None:
 def build_workbook(info: dict, series: list[dict], cmp: dict) -> bytes:
     """The workbook as bytes.
 
-    ``info``: ``area``, ``how`` ("rule" or "hand"), ``note``, ``loaded`` (list of ``{label}``).
-    ``series``: one entry per loaded month, ``{label, job, total, nodata, classes: [{code, name, pixels, pct}]}``.
-    ``cmp``: the compare route's result (``from``, ``to``, ``classes``, ``transitions``, ``warnings``).
+    ``info``: ``area``, ``how`` ("rule" or "hand"), ``note``, ``loaded`` (list of ``{label}``), and, for statistics
+    inside a polygon, ``polygon``: ``{name, area_m2, geojson}`` (``loaded`` entries then carry ``coverage``).
+    ``series``: one entry per loaded month, ``{label, job, total, nodata, classes: [{code, name, pixels, pct}]}``
+    (with a polygon also ``pixel_area_m2``).
+    ``cmp``: the compare route's result (``from``, ``to``, ``classes``, ``transitions``, ``warnings``; with a polygon
+    each side carries ``pixel_area_m2``).
     """
     wb = Workbook()
     ws = wb.active
     ws.title = "Info"
     _info(ws, info, cmp)
-    _series(wb.create_sheet("Class stats"), series)
-    _comparison(wb.create_sheet("Comparison"), cmp)
+    hectares = bool(info.get("polygon"))
+    _series(wb.create_sheet("Class stats"), series, hectares)
+    _comparison(wb.create_sheet("Comparison"), cmp, hectares)
     if cmp["transitions"]["available"]:
         names = {c["code"]: c["name"] for c in cmp["classes"]}
         _matrix(wb.create_sheet("Transitions (pixels)"), cmp, names, False)
@@ -174,13 +228,19 @@ BG, INK, INK2, RULE = "#fbf9f3", "#26302a", "#6b7468", "#d9d4c4"
 DPI = 150
 
 
-def chart_file_name(kind: str, area: str, from_label: str, to_label: str) -> str:
-    """``<area>_<from>_to_<to>_<kind>.png``; the same cleaning as the workbook name."""
-    return file_name(area, from_label, to_label).removesuffix(".xlsx") + f"_{kind}.png"
+def chart_file_name(kind: str, area: str, from_label: str, to_label: str, polygon: str | None = None) -> str:
+    """``<area>_<from>_to_<to>[_<polygon>]_<kind>.png``; the same cleaning as the workbook name."""
+    return file_name(area, from_label, to_label, polygon).removesuffix(".xlsx") + f"_{kind}.png"
 
 
-def chart_title(cmp: dict, area: str) -> str:
-    return f"{area}: {cmp['from']['label']} to {cmp['to']['label']}"
+def chart_title(cmp: dict, area: str, polygon: str | None = None) -> str:
+    """``<area>: <from> to <to>``, followed by ``, inside <polygon>`` for statistics clipped to a polygon."""
+    inside = f", inside {polygon}" if polygon is not None else ""
+    return f"{area}: {cmp['from']['label']} to {cmp['to']['label']}{inside}"
+
+
+def _polygon_name(info: dict) -> str | None:
+    return (info.get("polygon") or {}).get("name")
 
 
 def _rgb(c: dict) -> tuple[float, float, float]:
@@ -208,7 +268,9 @@ def _png(fig) -> bytes:
 
 
 def _heading(fig, title: str, sub: str) -> None:
-    fig.text(0.04, 0.965, title, ha="left", va="top", fontsize=15, fontweight="bold", color=INK)
+    size = 15 if len(title) <= 60 else max(9.0, 15 * 60 / len(title))      # a long polygon name must not run off the figure
+    title, sub = title.replace("$", r"\$"), sub.replace("$", r"\$")        # a name with $ is not mathtext
+    fig.text(0.04, 0.965, title, ha="left", va="top", fontsize=size, fontweight="bold", color=INK)
     fig.text(0.04, 0.915, sub, ha="left", va="top", fontsize=9.5, color=INK2)
 
 
@@ -217,7 +279,7 @@ def build_bar_chart(info: dict, cmp: dict) -> bytes:
     classes = [c for c in cmp["classes"] if c["from"]["pixels"] or c["to"]["pixels"]]
     n = max(len(classes), 1)
     fig = _figure(max(7.5, 1.15 * n + 2.5), 5.6)
-    _heading(fig, chart_title(cmp, info["area"]), "Share of classified pixels, per class")
+    _heading(fig, chart_title(cmp, info["area"], _polygon_name(info)), "Share of classified pixels, per class")
     ax = fig.add_axes([0.08, 0.2, 0.89, 0.6], facecolor=BG)
     w = 0.38
     top = 1.0
@@ -264,7 +326,7 @@ def build_flow_chart(info: dict, cmp: dict) -> bytes:
     cols = [sum(m[i][j] for i in range(k)) for j in range(k)]
     total = sum(rows)
     fig = _figure(10, max(6.0, 0.55 * k + 3.5))
-    _heading(fig, chart_title(cmp, info["area"]),
+    _heading(fig, chart_title(cmp, info["area"], _polygon_name(info)),
              f"Where each class went, {cmp['from']['label']} (left) to {cmp['to']['label']} (right). "
              f"Ribbon width is pixel count; pale ribbons stayed in their class.")
     ax = fig.add_axes([0.04, 0.04, 0.92, 0.79])
