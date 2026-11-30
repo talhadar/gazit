@@ -70,14 +70,15 @@
     <section class="block" style="--i:1">
       <h2><span class="num">02</span> Period</h2>
       <div class="dates">
-        <label class="field"><span>From</span><input type="date" id="in-from"></label>
-        <label class="field"><span>To</span><input type="date" id="in-to"></label>
+        <label class="field"><span>End year</span><select id="in-end-year"></select></label>
+        <label class="field"><span>End month</span><select id="in-end-month"></select></label>
       </div>
-      <div class="seg" role="radiogroup" aria-label="Which months to build">
-        <label><input type="radio" name="months-mode" value="range" checked><span>Every month in range</span></label>
-        <label><input type="radio" name="months-mode" value="endpoints"><span>Start and end month only</span></label>
+      <div class="seg three" role="radiogroup" aria-label="How often to build a month">
+        <label><input type="radio" name="cadence" value="1"><span>Monthly</span></label>
+        <label><input type="radio" name="cadence" value="6"><span>Every 6 months</span></label>
+        <label><input type="radio" name="cadence" value="12" checked><span>Yearly</span></label>
       </div>
-      <p class="hint" id="dates-hint">Dates round out to whole calendar months. Every month from the first to the last is built.</p>
+      <p class="hint" id="dates-hint">Months are built from January 2020. The end month is a cutoff: it is built only if it falls on the schedule (Monthly: every month; Every 6 months: January and July; Yearly: January).</p>
       <p id="date-error" class="notes err" role="alert" hidden></p>
       <div id="months" class="months" aria-label="Months in the plan"></div>
     </section>

@@ -333,24 +333,32 @@
     $("name-safe").textContent = raw.trim() ? (s ? `folder: ${s}` : "no usable characters") : "";
   }
   $("in-name").addEventListener("input", () => { updateNamePreview(); schedulePlan(); });
-  // Safari paints today's date in an empty date field while .value stays "": make the default real
-  if (!$("in-to").value) {
-    const d = new Date();
-    $("in-to").value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  // End month: year 2020..now, month Jan..Dec (months after today disabled); default is the last full month.
+  const FIRST_YEAR = 2020;
+  const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const now = new Date(), nowY = now.getFullYear(), nowM = now.getMonth() + 1;
+  const endYear = $("in-end-year"), endMonth = $("in-end-month");
+  for (let y = FIRST_YEAR; y <= nowY; y++) endYear.append(new Option(String(y), String(y)));
+  MONTH_NAMES.forEach((n, i) => endMonth.append(new Option(n, String(i + 1))));
+  function syncMonthOptions() {
+    const cur = Number(endYear.value) === nowY;
+    for (const o of endMonth.options) o.disabled = cur && Number(o.value) > nowM;
+    if (endMonth.selectedOptions[0] && endMonth.selectedOptions[0].disabled) endMonth.value = String(nowM);
   }
-  $("in-from").addEventListener("change", schedulePlan);
-  $("in-to").addEventListener("change", schedulePlan);
-  const HINTS = {
-    range: "Dates round out to whole calendar months. Every month from the first to the last is built.",
-    endpoints: "Dates round out to whole calendar months. Only the first and the last month are built.",
-  };
-  function monthsMode() {
-    const r = document.querySelector('input[name="months-mode"]:checked');
-    return r ? r.value : "range";
+  {
+    const last = nowM === 1 ? [nowY - 1, 12] : [nowY, nowM - 1];     // last full calendar month
+    endYear.value = String(Math.max(FIRST_YEAR, last[0]));
+    endMonth.value = String(last[1]);
+    syncMonthOptions();
   }
-  for (const r of document.querySelectorAll('input[name="months-mode"]')) {
-    r.addEventListener("change", () => { $("dates-hint").textContent = HINTS[monthsMode()]; schedulePlan(); });
+  endYear.addEventListener("change", () => { syncMonthOptions(); schedulePlan(); });
+  endMonth.addEventListener("change", schedulePlan);
+  const endValue = () => `${endYear.value}-${String(endMonth.value).padStart(2, "0")}`;
+  function everyMonths() {
+    const r = document.querySelector('input[name="cadence"]:checked');
+    return r ? Number(r.value) : 12;
   }
+  for (const r of document.querySelectorAll('input[name="cadence"]')) r.addEventListener("change", schedulePlan);
 
   // ------------------------------------------------------------------ plan (always fresh)
   let planTimer = null;
@@ -359,22 +367,15 @@
     $("in-confirm").checked = false;
     updateStart();
     clearTimeout(planTimer);
-    if (!state.aoi || !$("in-from").value || !$("in-to").value) { renderPlan(null); return; }
+    if (!state.aoi) { renderPlan(null); return; }
     $("plan-block").classList.add("stale");
     $("plan-busy").hidden = false;
     planTimer = setTimeout(fetchPlan, PLAN_DEBOUNCE_MS);
   }
 
-  // Safari can hand back a non-ISO value (e.g. 06/10/2023) when type=date is unsupported or typed by hand
-  function isoDate(v) {
-    v = (v || "").trim();
-    const m = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})$/.exec(v);
-    return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : v;
-  }
-
   async function fetchPlan() {
     const seq = ++state.planSeq;
-    const body = { aoi: state.aoi, date_from: isoDate($("in-from").value), date_to: isoDate($("in-to").value), name: $("in-name").value.trim() || null, months_mode: monthsMode() };
+    const body = { aoi: state.aoi, end: endValue(), every_months: everyMonths(), name: $("in-name").value.trim() || null };
     let plan;
     try {
       plan = await postJSON("/api/plan", body);
@@ -490,12 +491,12 @@
     btn.disabled = true;
     try {
       const job = await postJSON("/api/jobs", {
-        aoi: state.aoi, date_from: isoDate($("in-from").value), date_to: isoDate($("in-to").value),
+        aoi: state.aoi, end: endValue(), every_months: everyMonths(),
         name: $("in-name").value.trim() || null, model: $("in-model").value,
         refine: $("in-refine").checked && !$("in-refine").disabled,
         keep_composites: $("in-keep").checked,
         profile: $("in-profile").value || null, confirmed: $("in-confirm").checked,
-        output_dir: outputDirValue(), months_mode: monthsMode(),
+        output_dir: outputDirValue(),
       });
       toast(`Queued ${job.name}${job.queue_position ? ` · position ${job.queue_position}` : ""}`);
       showTab("jobs");

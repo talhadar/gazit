@@ -106,6 +106,7 @@ input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px 
 .dates { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .dates .field { margin-top: 0; }
 .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 12px; padding: 4px; background: var(--field); border: 1px solid var(--rule); border-radius: 12px; }
+.seg.three { grid-template-columns: repeat(3, 1fr); }
 .seg label { position: relative; cursor: pointer; }
 .seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
 .seg span {

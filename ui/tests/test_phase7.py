@@ -83,7 +83,7 @@ def api(tmp_path, monkeypatch, runs, creds_file):
 
 
 def body(**kw):
-    b = {"aoi": RECT, "date_from": "2020-03", "date_to": "2020-04", "name": "field", "model": "v2_new"}
+    b = {"aoi": RECT, "start": "2020-03", "end": "2020-04", "every_months": 1, "name": "field", "model": "v2_new"}
     b.update(kw)
     return b
 
@@ -185,8 +185,8 @@ def test_bad_inputs_rejected(api):
     assert api.post("/api/jobs", json=body(model="ghost")).status_code == 422
     assert api.post("/api/jobs", json=body(model=None)).status_code == 422
     assert api.post("/api/jobs", json=body(profile="ghost")).status_code == 422
-    assert api.post("/api/jobs", json=body(date_from="2020-05", date_to="2020-03")).status_code == 422
-    assert api.post("/api/jobs", json=body(date_from="2099-01", date_to="2099-02")).status_code == 422
+    assert api.post("/api/jobs", json=body(start="2020-05", end="2020-03", every_months=1)).status_code == 422
+    assert api.post("/api/jobs", json=body(start="2099-01", end="2099-02", every_months=1)).status_code == 422
     assert api.svc.store.list() == []
 
 
@@ -198,7 +198,7 @@ def test_failed_credential_check_blocks_start(api):
 
 
 def test_large_plan_needs_confirmation(api):
-    r = api.post("/api/jobs", json=body(date_from="2018-01", date_to="2019-12"))
+    r = api.post("/api/jobs", json=body(start="2018-01", end="2019-12", every_months=1))
     assert r.status_code == 409
     assert api.svc.store.list() == []
 

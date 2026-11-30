@@ -13,7 +13,7 @@ from landcover_ui.jobs import JobRunner, JobStore  # noqa: E402
 from ui.tests.test_jobs import Fake, make_plan, new_job  # noqa: E402,F401
 from ui.tests.test_phase7 import api, body, creds_file, runs, wait_idle  # noqa: E402,F401
 
-EP = {"date_from": "2019-06-10", "date_to": "2020-08-02", "every_months": 12}
+EP = {"start": "2019-06-10", "end": "2020-08-02", "every_months": 12}
 
 
 def test_yearly_job_has_only_the_sampled_months(api):
@@ -37,8 +37,8 @@ def test_monthly_job_still_covers_every_month(api):
 def test_jobs_route_refuses_bad_cadence_and_empty_plans(api):
     cases = [
         {"every_months": 3},
-        {**EP, "date_from": "2999-01", "date_to": "2999-05"},           # all future
-        {**EP, "date_from": "2020-06", "date_to": "2020-01"},           # end before first sample
+        {**EP, "start": "2999-01", "end": "2999-05", "every_months": 1},           # all future
+        {**EP, "start": "2020-06", "end": "2020-01", "every_months": 1},           # end before first sample
     ]
     for extra in cases:
         r = api.post("/api/jobs", json=body(profile="work", **extra))
@@ -47,7 +47,7 @@ def test_jobs_route_refuses_bad_cadence_and_empty_plans(api):
 
 
 def test_confirmation_uses_the_cadence_count(api, monkeypatch):
-    wide = body(profile="work", date_from="2019-01", date_to="2020-12")
+    wide = body(profile="work", start="2019-01", end="2020-12", every_months=1)
     yearly = {**wide, "every_months": 12}
     n_all = api.post("/api/plan", json=wide).json()["summary"]["to_build"]
     n_yearly = api.post("/api/plan", json=yearly).json()["summary"]["to_build"]

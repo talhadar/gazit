@@ -68,26 +68,27 @@ def test_aoi_invalid_json_and_non_object(client):
 
 def test_plan_cadence_and_validation(client):
     aoi = client.post("/api/aoi", json=RECT).json()["aoi"]
-    body = {"aoi": aoi, "date_from": "2019-06-10", "date_to": "2020-08-02"}
+    body = {"aoi": aoi, "start": "2019-06-10", "end": "2020-08-02", "every_months": 1}
     p = client.post("/api/plan", json=body).json()
     assert p["every_months"] == 1 and len(p["months"]) == 15
     p = client.post("/api/plan", json={**body, "every_months": 12}).json()
     assert [(m["year"], m["month"]) for m in p["months"]] == [(2019, 6), (2020, 6)]
     assert p["summary"]["composites"] == 2 * len(p["tiles"]["selected"])
-    assert client.post("/api/plan", json={**body, "every_months": 3}).status_code == 422
+    r = client.post("/api/plan", json={**body, "every_months": 3})
+    assert r.status_code == 422 and "1, 6, 12" in r.json()["detail"]
 
 
 def test_plan_end_before_start_is_empty_and_future_is_flagged(client):
     aoi = client.post("/api/aoi", json=RECT).json()["aoi"]
-    r = client.post("/api/plan", json={"aoi": aoi, "date_from": "2020-06", "date_to": "2020-01"})
+    r = client.post("/api/plan", json={"aoi": aoi, "start": "2020-06", "end": "2020-01", "every_months": 1})
     assert r.status_code == 200 and r.json()["months"] == []
-    r = client.post("/api/plan", json={"aoi": aoi, "date_from": "2020-06", "date_to": "2999-01"})
+    r = client.post("/api/plan", json={"aoi": aoi, "start": "2020-06", "end": "2999-01", "every_months": 1})
     assert r.status_code == 200 and r.json()["summary"]["future"] > 0
 
 
 def test_plan_summary_and_tiles(client):
     aoi = client.post("/api/aoi", json=RECT).json()["aoi"]
-    r = client.post("/api/plan", json={"aoi": aoi, "date_from": "2020-03-10", "date_to": "2020-05-02", "name": "Jezreel valley"})
+    r = client.post("/api/plan", json={"aoi": aoi, "start": "2020-03-10", "end": "2020-05-02", "every_months": 1, "name": "Jezreel valley"})
     assert r.status_code == 200
     p = r.json()
     assert [m["month"] for m in p["months"]] == [3, 4, 5]
@@ -100,30 +101,30 @@ def test_plan_summary_and_tiles(client):
 
 def test_plan_sees_cached_composites(client, tmp_path):
     aoi = client.post("/api/aoi", json=RECT).json()["aoi"]
-    first = client.post("/api/plan", json={"aoi": aoi, "date_from": "2020-03", "date_to": "2020-03"}).json()
+    first = client.post("/api/plan", json={"aoi": aoi, "start": "2020-03", "end": "2020-03", "every_months": 1}).json()
     tile = first["tiles"]["selected"][0]["tile"]
     from landcover.paths import composite_path
     composite_path(tile, 2020, 3).write_text("x")
-    again = client.post("/api/plan", json={"aoi": aoi, "date_from": "2020-03", "date_to": "2020-03"}).json()
+    again = client.post("/api/plan", json={"aoi": aoi, "start": "2020-03", "end": "2020-03", "every_months": 1}).json()
     assert again["summary"]["cached"] == 1
 
 
 def test_plan_confirmation_above_twenty(client):
     aoi = client.post("/api/aoi", json=RECT).json()["aoi"]
-    p = client.post("/api/plan", json={"aoi": aoi, "date_from": "2018-01", "date_to": "2019-12"}).json()
+    p = client.post("/api/plan", json={"aoi": aoi, "start": "2018-01", "end": "2019-12", "every_months": 1}).json()
     assert p["summary"]["to_build"] == 24 * len(p["tiles"]["selected"]) > 20
     assert p["needs_confirmation"] is True and p["confirm_above"] == 20
 
 
 def test_plan_errors(client):
     aoi = client.post("/api/aoi", json=RECT).json()["aoi"]
-    assert client.post("/api/plan", json={"aoi": aoi, "date_from": "", "date_to": "2020-03"}).status_code == 422
-    assert client.post("/api/plan", json={"date_from": "2020-03", "date_to": "2020-03"}).status_code == 422
+    assert client.post("/api/plan", json={"aoi": aoi, "start": "2020-03", "end": ""}).status_code == 422
+    assert client.post("/api/plan", json={"start": "2020-03", "end": "2020-03", "every_months": 1}).status_code == 422
 
 
 def test_plan_flags_future_months(client):
     aoi = client.post("/api/aoi", json=RECT).json()["aoi"]
-    p = client.post("/api/plan", json={"aoi": aoi, "date_from": "2099-01", "date_to": "2099-02"}).json()
+    p = client.post("/api/plan", json={"aoi": aoi, "start": "2099-01", "end": "2099-02", "every_months": 1}).json()
     assert p["summary"]["composites"] == 0 and p["summary"]["future"] > 0
     assert any("future" in w for w in p["warnings"])
 

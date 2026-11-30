@@ -72,7 +72,7 @@ def test_boundary_round_trips_through_aoi_and_plan(client):
     assert "osm_ids=R1473946" in responses.calls[0].request.url
     aoi = client.post("/api/aoi", json=r.json())
     assert aoi.status_code == 200
-    plan = client.post("/api/plan", json={"aoi": aoi.json()["aoi"], "date_from": "2020-01-01", "date_to": "2020-03-01"})
+    plan = client.post("/api/plan", json={"aoi": aoi.json()["aoi"], "start": "2020-01-01", "end": "2020-03-01", "every_months": 1})
     assert plan.status_code == 200 and plan.json()["tiles"]["selected"]
 
 
@@ -167,7 +167,7 @@ def test_out_of_coverage_boundary_loads_with_the_grid_warning(client):
     feat = client.get("/api/places/boundary/R3").json()
     aoi = client.post("/api/aoi", json=feat)
     assert aoi.status_code == 200
-    plan = client.post("/api/plan", json={"aoi": aoi.json()["aoi"], "date_from": "2020-01-01", "date_to": "2020-03-01"})
+    plan = client.post("/api/plan", json={"aoi": aoi.json()["aoi"], "start": "2020-01-01", "end": "2020-03-01", "every_months": 1})
     assert plan.status_code == 200
     assert any("outside the tile grid" in w for w in plan.json()["warnings"])
 
@@ -203,7 +203,7 @@ def test_boundary_endpoint_returns_simplified_polygon_that_aoi_keeps(client):
 
 def test_large_place_over_a_long_range_needs_confirmation(client):
     aoi = client.post("/api/aoi", json={"type": "Feature", "properties": {}, "geometry": POLY}).json()["aoi"]
-    plan = client.post("/api/plan", json={"aoi": aoi, "date_from": "2015-01-01", "date_to": "2020-12-01"}).json()
+    plan = client.post("/api/plan", json={"aoi": aoi, "start": "2015-01-01", "end": "2020-12-01", "every_months": 1}).json()
     assert plan["summary"]["to_build"] > 20 and plan["needs_confirmation"] is True
 
 
