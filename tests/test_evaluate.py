@@ -3,7 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from tests.conftest import writing
+from tests.conftest import make_run, writing
 
 from landcover.config import load_config
 from landcover.evaluate import (aggregate, area_weighted_metrics, compare_maps, confusion,
@@ -88,7 +88,7 @@ def test_evaluate_end_to_end(tmp_path, monkeypatch):
     from rasterio.transform import from_origin
     import landcover.evaluate as ev
     monkeypatch.setattr(ev, "build_labels", lambda *a, **k: None)
-    run = tmp_path / "run"
+    run = make_run("r1")
     tf = from_origin(30.0, 31.0, 0.001, 0.001)
     kw = dict(driver="GTiff", crs="EPSG:4326", transform=tf, height=10, width=10)
     pred = np.zeros((10, 10), np.uint8)
@@ -96,8 +96,7 @@ def test_evaluate_end_to_end(tmp_path, monkeypatch):
     pred[0, 0] = ND
     from landcover.paths import label_codes_path, prediction_path
     pp = prediction_path(run, "36RUV", 2021)
-    pp.parent.mkdir(parents=True)
-    with rasterio.open(pp, "w", dtype="uint8", count=1, nodata=ND, **kw) as d:
+    with writing(pp) as ppl, rasterio.open(ppl, "w", dtype="uint8", count=1, nodata=ND, **kw) as d:
         d.write(pred, 1)
     wc, es = np.full((10, 10), 80, np.uint8), np.full((10, 10), 1, np.uint8)  # all water
     wc[:, 5:], es[:, 5:] = 40, 5  # right half agricultural
@@ -113,7 +112,8 @@ def test_evaluate_end_to_end(tmp_path, monkeypatch):
     raw = CFG.model_dump(mode="json")
     raw["evaluation"]["test_set"] = str(ts)
     cfg = type(CFG).model_validate(raw)
-    report = json.loads(ev.evaluate(["36RUV"], 2021, cfg, run).with_name("report.json").read_text())
+    report = ev.evaluate(["36RUV"], 2021, cfg, "r1").with_suffix(".json").read_json()
+    assert report["run"] == "r1" and report["test_set"] == "t.geojson"
     agg = report["aggregate"]
     assert agg["weak_labels"]["accuracy"] == 1.0
     assert agg["vs_products"]["products_disagree"]["pixels"] == 0

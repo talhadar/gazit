@@ -1,7 +1,6 @@
 """Predict a class map from ONE monthly composite (optionally only a sub-window of it)."""
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -15,7 +14,10 @@ from rasterio.windows import Window, transform as window_transform
 from landcover.backends import get_backend
 from landcover.config import Config
 from landcover.predict import COLORMAP, _write_cog, confidence_from_proba
+from landcover.runs import model_dir, read_manifest, resolve_run
+from landcover.storage import Ref, as_ref
 
+from .paths import single_predictions_dir
 from .features import QUALITY_NODATA, compute_window, feature_names, required_halo
 from .raster import read_padded
 
@@ -70,24 +72,25 @@ def _work(win):
     return win, cls, prob
 
 
-def predict_image(image: Path, cfg: Config, run_dir: Path, month: int | None = None,
-                  window: tuple[int, int, int, int] | None = None, out_dir: Path | None = None,
+def predict_image(image: Path, cfg: Config, run: "Ref | str | Path", month: int | None = None,
+                  window: tuple[int, int, int, int] | None = None, out_dir: "Ref | Path | str | None" = None,
                   workers: int | None = None, block: int = BLOCK, force: bool = False,
-                  confidence: str | None = None, classes_only: bool = False) -> Path:
+                  confidence: str | None = None, classes_only: bool = False) -> Ref:
     """Classify ``image`` (a 7-band monthly composite). ``window`` = (col, row, width, height) in pixels.
 
-    Returns the class GeoTIFF path; probabilities (and optionally confidence) are written beside it,
-    unless ``classes_only`` is set, in which case only the class map is written.
+    ``run`` is a run id or URI. Returns the class GeoTIFF ref (default ``predictions/<run_id>/single/``,
+    or ``out_dir``); probabilities (and optionally confidence) are written beside it, unless
+    ``classes_only`` is set, in which case only the class map is written. The class map is written last.
     """
     if confidence not in (None, "max", "margin"):
         raise ValueError(f"confidence must be None, 'max' or 'margin', not {confidence!r}")
     if classes_only and confidence:
         raise ValueError("classes_only cannot be combined with confidence (no probabilities are kept)")
-    image, run_dir = Path(image), Path(run_dir)
+    image, run = Path(image), resolve_run(run)
     month = month or infer_month(image)
     if month is None:
         raise ValueError(f"cannot infer the month from {image.name!r}; pass month explicitly")
-    manifest = json.loads((run_dir / "manifest.json").read_text())
+    manifest = read_manifest(run)
     check_manifest(manifest, cfg)
     with rasterio.open(image) as src:
         if src.count != 7:
@@ -100,9 +103,9 @@ def predict_image(image: Path, cfg: Config, run_dir: Path, month: int | None = N
                        transform=window_transform(Window(col, row, ww, wh), src.transform),
                        nodata=cfg.classes.nodata, tiled=True, blockxsize=512, blockysize=512, compress="deflate")
     suffix = f"_win{col}_{row}_{ww}x{wh}" if window else ""
-    out_dir = Path(out_dir) if out_dir else run_dir / "predictions_single"
+    out_dir = as_ref(out_dir) if out_dir else single_predictions_dir(run)
     out = out_dir / f"{image.stem}{suffix}_class.tif"
-    prob_p, conf_p = out.with_name(out.name.replace("_class", "_proba")), out.with_name(out.name.replace("_class", "_confidence"))
+    prob_p, conf_p = out.sibling(out.name.replace("_class", "_proba")), out.sibling(out.name.replace("_class", "_confidence"))
     if out.exists() and (classes_only or prob_p.exists()) and (confidence is None or conf_p.exists()) and not force:
         log.info("%s: prediction exists, skipping", out.name)
         return out
@@ -115,7 +118,6 @@ def predict_image(image: Path, cfg: Config, run_dir: Path, month: int | None = N
     log.info("%s month %02d: %d x %d px, %d blocks, %d workers", image.name, month, ww, wh, len(wins), workers)
     result = np.full((wh, ww), nodata, np.uint8)
     prob = None if classes_only else np.full((n_classes, wh, ww), nodata, np.uint8)
-    args = (str(run_dir), manifest, str(image), groups, month, halo, nodata, n_classes, 0 if workers == 1 else 1)
 
     def put(win, cls, p):
         c, r, w, h = win
@@ -123,21 +125,23 @@ def predict_image(image: Path, cfg: Config, run_dir: Path, month: int | None = N
         if prob is not None:
             prob[:, r - row:r - row + h, c - col:c - col + w] = p
 
-    if workers == 1:
-        _init(*args)
-        for i, win in enumerate(wins, 1):
-            put(*_work(win))
-            log.info("block %d/%d done", i, len(wins))
-    else:
-        with ProcessPoolExecutor(workers, initializer=_init, initargs=args) as ex:
-            for i, res in enumerate(ex.map(_work, wins), 1):
-                put(*res)
+    with model_dir(run, manifest["model_file"]) as mdir:  # local folder the workers load the model from
+        args = (str(mdir), manifest, str(image), groups, month, halo, nodata, n_classes, 0 if workers == 1 else 1)
+        if workers == 1:
+            _init(*args)
+            for i, win in enumerate(wins, 1):
+                put(*_work(win))
                 log.info("block %d/%d done", i, len(wins))
+        else:
+            with ProcessPoolExecutor(workers, initializer=_init, initargs=args) as ex:
+                for i, res in enumerate(ex.map(_work, wins), 1):
+                    put(*res)
+                    log.info("block %d/%d done", i, len(wins))
 
-    _write_cog(out, result, profile, COLORMAP)
     if prob is not None:
         _write_cog(prob_p, prob, profile)
     if confidence:
         _write_cog(conf_p, confidence_from_proba(prob, confidence, nodata), profile)
+    _write_cog(out, result, profile, COLORMAP)  # last: marks the prediction complete
     log.info("wrote %s", out)
     return out

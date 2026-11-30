@@ -51,7 +51,7 @@ class ClassifiedMonth:
     class_manifest: Path | None = None
 
 
-def v2_predictor(model_run: Path, v2_config: Path, *, refine_run: Path | None = None,
+def v2_predictor(model_run: "str | Path", v2_config: Path, *, refine_run: "str | Path | None" = None,
                  builtup_config: Path | None = None, workers: int | None = None) -> Predictor:
     """Predictor that runs ``python -m landcover_v2 predict --classes-only`` in a subprocess."""
     v2_src = Path(__file__).resolve().parents[2] / "v2" / "src"

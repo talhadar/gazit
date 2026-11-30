@@ -90,7 +90,7 @@ def env(tmp_path):
 
 def new_job(store, plan=None, name="field", **kw):
     return store.create(AOI, plan or make_plan(), name=name, config="cfg.yaml",
-                        model={"run": "runs/r1", "config": "v2.yaml"}, **kw)
+                        model={"run": "r1", "config": "v2.yaml"}, **kw)
 
 
 def test_job_folder_holds_polygon_description_and_log(env):
@@ -230,11 +230,11 @@ def test_model_and_refine_options_reach_the_mosaic_command(env):
     store, build = env
     fake, runner = build()
     job = store.create(AOI, make_plan(), name="f", config="cfg.yaml", profile="work",
-                       model={"run": "runs/r1", "config": "v2.yaml", "refine_run": "runs/r2",
+                       model={"run": "r1", "config": "v2.yaml", "refine_run": "r2",
                               "builtup_config": "b.yaml"}, options={"refine": True})
     argv = runner.mosaic_argv(job, 2024, 1)
-    assert argv[argv.index("--model-run") + 1] == "runs/r1" and "--classify" in argv
-    assert argv[argv.index("--refine-run") + 1] == "runs/r2" and "--builtup-config" in argv
+    assert argv[argv.index("--model-run") + 1] == "r1" and "--classify" in argv
+    assert argv[argv.index("--refine-run") + 1] == "r2" and "--builtup-config" in argv
     assert argv[argv.index("--from") + 1] == "2024-01" == argv[argv.index("--to") + 1]
     assert runner.composite_argv(job, "36RUV", 2024, 1)[-2:] == ["--profile", "work"]
     job["options"] = {"refine": False}

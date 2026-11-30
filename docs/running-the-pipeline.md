@@ -28,8 +28,21 @@ aws_secret_access_key = ...
 
 **Locations:** artifacts (scenes, composites, labels, samples, ...) are stored where `storage.yaml`
 says (`--storage PATH` or `LANDCOVER_STORAGE`; commands fail fast when neither is set). Raw band
-downloads go to the always-local cache area. Runs still go to `./runs` (override: `LANDCOVER_RUNS`).
-`LANDCOVER_DATA` and `LANDCOVER_V2_SAMPLES` no longer exist.
+downloads go to the always-local cache area. Trained runs are stored under the `runs` kind and predictions under `predictions`
+(`predictions/<run_id>/...`). Wherever a command takes a run (`--run`, `--model-run`, `--refine-run`,
+`--baseline`, `--parent-run`) pass its **run id** (e.g. `20260101T120000_ab12cd34`) or a full URI
+(`s3://bucket/runs/<id>`). `LANDCOVER_DATA`, `LANDCOVER_V2_SAMPLES` and `LANDCOVER_RUNS` no longer exist.
+
+**Run ids** are claimed atomically with a put-if-absent marker object (`<run>/.claim`), so concurrent
+trainings never share a run (collisions get a `_1`, `_2`, ... suffix). The storage backend must support
+conditional writes; allocation fails loudly otherwise. A run's `manifest.json` is written last, and
+manifests refer to other runs by id (never by path).
+
+**Migrating old runs:** manifests written before the storage layer (path based, no `manifest_version`)
+are rejected with a clear error. Either retrain, or move the run folder into the `runs` location and
+add `"manifest_version": 2` to its `manifest.json` (and make `parent_run`, if present, the parent's run id).
+Old `runs/<id>/predictions*/` folders move to `predictions/<id>/` (v2: `predictions/<id>/single/`,
+`predictions/<refine_id>/refined/`).
 
 **Config:** `configs/v1.yaml` defines everything (tiles, year, classes, features, sampling,
 model). Pass it with `-c`. `--tiles` defaults to the 13 training tiles (the 3 held-out tiles
@@ -99,21 +112,21 @@ uv run landcover train -c $C
 
 Leave-one-tile-out CV, optional Optuna tuning (`model.tuning.n_trials`, 0 disables;
 set `model.backend: xgboost` to switch library). Writes a new directory
-`runs/<timestamp>_<confighash>/` with `model`, `manifest.json`, `cv_metrics.json`, feature
+`runs/<timestamp>_<confighash>` (in the `runs` location) with `model`, `manifest.json`, `cv_metrics.json`, feature
 importance (and `tuning_trials.json`). To compare with an earlier run (e.g. before/after hand labels):
 
 ```bash
-uv run landcover train -c $C --baseline runs/<old_run>    # writes comparison.json
+uv run landcover train -c $C --baseline <old_run_id>    # writes comparison.json
 ```
 
 ## 6. Prediction
 
 ```bash
-RUN=runs/<run_id>
+RUN=<run_id>
 uv run landcover predict -c $C --run $RUN -t 40RCN 39SWS 37SDB --confidence margin
 ```
 
-Outputs in `$RUN/predictions/`: `<tile>_<year>_class.tif` (0 water, 1 agricultural,
+Outputs in `predictions/$RUN/`: `<tile>_<year>_class.tif` (0 water, 1 agricultural,
 2 human-made, 3 other, 255 nodata; colormap embedded), `_proba.tif` (4 bands, 0-100) and
 optionally `_confidence.tif` (`max` or `margin`). Works on any tile that has 12 composites.
 Options: `--workers N`, `--force`. A killed run resumes from the finished 2048 px blocks.

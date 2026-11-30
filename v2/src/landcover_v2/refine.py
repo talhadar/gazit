@@ -19,10 +19,13 @@ from rasterio.windows import Window
 from landcover.backends import get_backend
 from landcover.config import Config
 from landcover.predict import COLORMAP, _write_cog, confidence_from_proba  # noqa: F401
+from landcover.runs import model_dir, read_manifest, resolve_run, run_id
+from landcover.storage import Ref, as_ref
 
 from .builtup_config import BuiltupConfig, Prediction
 from .builtup_train import KIND, OUT_BUILDING, OUT_OTHER
 from .features import QUALITY_NODATA, compute_window, feature_names, required_halo
+from .paths import refined_predictions_dir
 from .predict import BLOCK, infer_month, predict_image
 from .raster import read_padded
 
@@ -41,13 +44,13 @@ def refined_colormap(codes: dict[str, int] | None = None) -> dict:
     return cm
 
 
-def check_refine_manifest(stage2: dict, stage1: dict, stage1_run: Path, cfg: Config) -> None:
+def check_refine_manifest(stage2: dict, stage1: dict, stage1_run: "Ref | str", cfg: Config) -> None:
     """Refuse a stage-2 model that was not trained to follow this stage-1 run."""
     if stage2.get("kind") != KIND:
         raise ValueError(f"--refine-run is not a stage-2 run (kind={stage2.get('kind')!r}, expected {KIND!r})")
-    if stage2.get("parent_run_name") != Path(stage1_run).name:
-        raise ValueError(f"stage-2 model was trained for parent run {stage2.get('parent_run_name')!r}, "
-                         f"not {Path(stage1_run).name!r}; refusing to chain them")
+    if stage2.get("parent_run") != run_id(stage1_run):
+        raise ValueError(f"stage-2 model was trained for parent run {stage2.get('parent_run')!r}, "
+                         f"not {run_id(stage1_run)!r}; refusing to chain them")
     if stage2.get("parent_config_hash") != stage1.get("config_hash"):
         raise ValueError("stage-2 parent config hash does not match the stage-1 run; refusing to chain them")
     if "single_temporal" in stage2["feature_groups"]:
@@ -69,40 +72,41 @@ def refine_codes(p_building: np.ndarray, rule: Prediction, hm_code: int, buildin
     return out
 
 
-def refine_image(image: Path, cfg: Config, bcfg: BuiltupConfig, run_dir: Path, refine_run: Path,
-                 month: int | None = None, window: tuple[int, int, int, int] | None = None,
-                 out_dir: Path | None = None, workers: int | None = None, block: int = BLOCK,
-                 force: bool = False, confidence: str | None = None, classes_only: bool = False) -> Path:
-    """Stage 1 then stage 2 on one monthly composite (or a window of it). Returns the refined class GeoTIFF."""
-    image, run_dir, refine_run = Path(image), Path(run_dir), Path(refine_run)
+def refine_image(image: Path, cfg: Config, bcfg: BuiltupConfig, run: "Ref | str | Path",
+                 refine_run: "Ref | str | Path", month: int | None = None,
+                 window: tuple[int, int, int, int] | None = None,
+                 out_dir: "Ref | Path | str | None" = None, workers: int | None = None, block: int = BLOCK,
+                 force: bool = False, confidence: str | None = None, classes_only: bool = False) -> Ref:
+    """Stage 1 then stage 2 on one monthly composite (or a window of it). Returns the refined class GeoTIFF
+    (default ``predictions/<refine_run_id>/refined/``; the stage-1 map goes to ``predictions/<run_id>/single/``)."""
+    image, run, refine_run = Path(image), resolve_run(run), resolve_run(refine_run)
     month = month or infer_month(image)
     if month is None:
         raise ValueError(f"cannot infer the month from {image.name!r}; pass month explicitly")
-    stage1 = json.loads((run_dir / "manifest.json").read_text())
-    stage2 = json.loads((refine_run / "manifest.json").read_text())
-    check_refine_manifest(stage2, stage1, run_dir, cfg)  # before any prediction work
+    stage1, stage2 = read_manifest(run), read_manifest(refine_run)
+    check_refine_manifest(stage2, stage1, run, cfg)  # before any prediction work
     codes = stage2.get("output_codes") or {"building": OUT_BUILDING, "other_human_made": OUT_OTHER}
     hm_code = {v: k for k, v in cfg.classes.names.items()}[HUMAN_MADE]
 
-    s1_path = predict_image(image, cfg, run_dir, month=month, window=window, out_dir=out_dir, workers=workers,
+    s1_path = predict_image(image, cfg, run, month=month, window=window, out_dir=out_dir, workers=workers,
                             block=block, force=force, confidence=confidence, classes_only=classes_only)
-    out_dir = Path(out_dir) if out_dir else refine_run / "predictions_refined"
+    out_dir = as_ref(out_dir) if out_dir else refined_predictions_dir(refine_run)
     out = out_dir / s1_path.name.replace("_class", "_refined_class")
-    proba_p = out.with_name(out.name.replace("_refined_class", "_building_proba"))
-    man_p = out.with_name(out.name.replace("_class.tif", ".json"))
+    proba_p = out.sibling(out.name.replace("_refined_class", "_building_proba"))
+    man_p = out.sibling(out.name.replace("_class.tif", ".json"))
     if out.exists() and proba_p.exists() and man_p.exists() and not force:
         log.info("%s: refined prediction exists, skipping", out.name)
         return out
 
-    with rasterio.open(s1_path) as ds:
+    with s1_path.read() as s1_local, rasterio.open(s1_local) as ds:
         s1 = ds.read(1)
         profile = dict(driver="GTiff", dtype="uint8", height=ds.height, width=ds.width, crs=ds.crs,
                        transform=ds.transform, nodata=cfg.classes.nodata, tiled=True, blockxsize=512,
                        blockysize=512, compress="deflate")
-    with rasterio.open(image) as src:
+    with model_dir(refine_run, stage2["model_file"]) as mdir, rasterio.open(image) as src:
         col, row = (window[0], window[1]) if window else (0, 0)
         groups, halo = list(stage2["feature_groups"]), required_halo(stage2["feature_groups"])
-        model = get_backend(stage2["backend"]).load(refine_run, stage2["model_file"], n_threads=0)
+        model = get_backend(stage2["backend"]).load(mdir, stage2["model_file"], n_threads=0)
         nodata = cfg.classes.nodata
         refined, proba = s1.copy(), np.full(s1.shape, nodata, np.uint8)
         n_hm = 0
@@ -129,19 +133,19 @@ def refine_image(image: Path, cfg: Config, bcfg: BuiltupConfig, run_dir: Path, r
                 proba[r0:r0 + h, c0:c0 + w][use] = pct
     log.info("%s: stage 2 evaluated on %d human_made pixels", image.name, n_hm)
 
-    _write_cog(out, refined, profile, refined_colormap(codes))
     _write_cog(proba_p, proba, profile)
+    _write_cog(out, refined, profile, refined_colormap(codes))
     names = {str(k): v for k, v in cfg.classes.names.items()}
     names[str(codes["building"])] = "building"
     names[str(codes["other_human_made"])] = "other_human_made"
-    man_p.write_text(json.dumps({
+    man_p.write_json({
         "kind": "refined_prediction", "class_map": out.name, "building_proba": proba_p.name,
         "classes": names, "builtup_codes": [hm_code, codes["building"], codes["other_human_made"]],
         "undetermined_code": hm_code, "nodata": nodata,
-        "thresholds": bcfg.prediction.model_dump(), "stage1_run": str(run_dir), "stage2_run": str(refine_run),
+        "thresholds": bcfg.prediction.model_dump(), "stage1_run": run_id(run), "stage2_run": run_id(refine_run),
         "overture_release": stage2.get("overture_release"), "image": image.name, "month": month,
         "window": list(window) if window else None,
         "colormap": {str(k): list(v) for k, v in refined_colormap(codes).items()},
-        "created": datetime.now(timezone.utc).isoformat()}, indent=2))
+        "created": datetime.now(timezone.utc).isoformat()}, indent=2)  # last: marks the set complete
     log.info("wrote %s", out)
     return out

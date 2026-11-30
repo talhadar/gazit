@@ -23,6 +23,8 @@ import rasterio
 from .config import Config
 from .labels import build_labels, combine, grid_from_raster, map_codes, rasterize_hand_labels, source_mapping
 from .paths import label_codes_path, prediction_path
+from .runs import resolve_run, run_id
+from .storage import Ref
 
 log = logging.getLogger("landcover.evaluate")
 
@@ -141,13 +143,14 @@ def _read1(path: Path) -> np.ndarray:
         return ds.read(1)
 
 
-def evaluate_tile(tile: str, year: int, cfg: Config, run_dir: Path, polys: list | None = None) -> dict:
-    pred_file = prediction_path(run_dir, tile, year)
-    if not pred_file.exists():
-        raise FileNotFoundError(f"{pred_file} missing; run `predict --tiles {tile}` first")
+def evaluate_tile(tile: str, year: int, cfg: Config, run: "Ref | str | Path", polys: list | None = None) -> dict:
+    pred_ref = prediction_path(run, tile, year)
+    if not pred_ref.exists():
+        raise FileNotFoundError(f"{pred_ref} missing; run `predict --tiles {tile}` first")
     n, nodata = len(cfg.classes.names), cfg.classes.nodata
-    pred = _read1(pred_file)
-    grid = grid_from_raster(pred_file)
+    with pred_ref.read() as pred_file:
+        pred = _read1(pred_file)
+        grid = grid_from_raster(pred_file)
     build_labels(tile, year, cfg)  # idempotent; guarantees the original-codes stack exists
     with label_codes_path(tile, year).read() as cp, rasterio.open(cp) as ds:
         codes = {"worldcover": ds.read(1), "esri": ds.read(2)}
@@ -259,8 +262,9 @@ def render_markdown(report: dict, names: list[str]) -> str:
     return "\n".join(L)
 
 
-def evaluate(tiles: list[str], year: int, cfg: Config, run_dir: Path) -> Path:
-    run_dir = Path(run_dir)
+def evaluate(tiles: list[str], year: int, cfg: Config, run: "Ref | str | Path") -> Ref:
+    run = resolve_run(run)
+    rid = run_id(run)
     bad = set(tiles) - set(cfg.tiles.holdout)
     if bad:
         log.warning("evaluating non-held-out tiles %s (they may have been used in training)", sorted(bad))
@@ -273,17 +277,16 @@ def evaluate(tiles: list[str], year: int, cfg: Config, run_dir: Path) -> Path:
     per_tile = []
     for i, tile in enumerate(tiles, 1):
         log.info("[%d/%d] evaluating %s", i, len(tiles), tile)
-        per_tile.append(evaluate_tile(tile, year, cfg, run_dir, polys))
+        per_tile.append(evaluate_tile(tile, year, cfg, rid, polys))
     if ts is not None and not any("independent" in t for t in per_tile):
         log.warning("test-set polygons cover none of the evaluated tiles")
     n = len(cfg.classes.names)
     names = [cfg.classes.names[k] for k in sorted(cfg.classes.names)]
-    report = {"run": run_dir.name, "year": year, "tiles": tiles, "config_hash": cfg.hash(),
+    report = {"run": rid, "year": year, "tiles": tiles, "config_hash": cfg.hash(),
               "classes": {int(k): v for k, v in cfg.classes.names.items()},
-              "test_set": str(ts) if ts else None,
+              "test_set": Path(str(ts)).name if ts else None,  # a name, never a filesystem path
               "per_tile": per_tile, "aggregate": aggregate(per_tile, n)}
-    out = run_dir / "evaluation"
-    out.mkdir(parents=True, exist_ok=True)
+    out = run / "evaluation"
     (out / "report.json").write_text(json.dumps(report, indent=2))
     (out / "report.md").write_text(render_markdown(report, names))
     log.info("wrote %s", out / "report.md")

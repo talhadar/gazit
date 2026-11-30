@@ -2,11 +2,9 @@
 Samples are under the ``v2_samples`` kind, built-up labels beside the v1 labels (``labels`` kind)."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from pathlib import Path
-
 from landcover.config import Config
-from landcover.paths import artifact, labels_dir, runs_dir
+from landcover.paths import artifact, labels_dir, predictions_dir
+from landcover.runs import allocate_run, utc_stamp
 from landcover.storage import Ref
 
 
@@ -22,26 +20,23 @@ def sample_table_path(year: int, key: str) -> Ref:
     return samples_dir() / f"samples_{year}_{key}.parquet"
 
 
-def _new_dir(base: str) -> Path:
-    root = runs_dir()
-    root.mkdir(parents=True, exist_ok=True)
-    for i in range(100):
-        d = root / (base if i == 0 else f"{base}_{i}")
-        try:
-            d.mkdir()
-            return d
-        except FileExistsError:
-            continue
-    raise RuntimeError("could not allocate a run directory")
+def new_run(cfg: Config) -> Ref:
+    return allocate_run(f"v2_{utc_stamp()}_{cfg.hash()[:8]}")
 
 
-def new_run_dir(cfg: Config) -> Path:
-    return _new_dir(f"v2_{datetime.now(timezone.utc):%Y%m%dT%H%M%S}_{cfg.hash()[:8]}")
+def new_builtup_run(key: str) -> Ref:
+    """Stage-2 run: ``v2b_<utc time>_<sample key>`` (stage-1 runs are ``v2_...``)."""
+    return allocate_run(f"v2b_{utc_stamp()}_{key[:8]}")
 
 
-def new_builtup_run_dir(key: str) -> Path:
-    """Stage-2 run directory: ``v2b_<utc time>_<sample key>`` (stage-1 runs are ``v2_...``)."""
-    return _new_dir(f"v2b_{datetime.now(timezone.utc):%Y%m%dT%H%M%S}_{key[:8]}")
+def single_predictions_dir(run) -> Ref:
+    """``predictions/<run_id>/single``: stage-1 (single-image) predictions."""
+    return predictions_dir(run) / "single"
+
+
+def refined_predictions_dir(refine_run) -> Ref:
+    """``predictions/<refine_run_id>/refined``: stage-1 + stage-2 predictions, keyed by the stage-2 run."""
+    return predictions_dir(refine_run) / "refined"
 
 
 def builtup_fraction_path(tile: str, year: int) -> Ref:

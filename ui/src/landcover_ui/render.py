@@ -208,7 +208,8 @@ def refinement_codes(model: dict | None) -> dict:
     if not run:
         return {}
     try:
-        return json.loads((Path(run) / "manifest.json").read_text(encoding="utf-8")).get("output_codes") or {}
+        from landcover.runs import resolve_run
+        return (resolve_run(run) / "manifest.json").read_json().get("output_codes") or {}
     except (OSError, ValueError):
         return {}
 

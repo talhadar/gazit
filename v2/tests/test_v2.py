@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+from tests.conftest import make_run
 import pytest
 import rasterio
 from rasterio.transform import from_origin
@@ -82,11 +83,11 @@ def _fake_run(tmp_path):
     y = rng.integers(0, 4, 400)
     be = get_backend("lightgbm")
     model = be.fit(be.full_params({"num_leaves": 7}, 4, 0), X, y, rounds=5)
-    run = tmp_path / "run"
-    run.mkdir()
-    manifest = {"kind": "single_image", "backend": "lightgbm", "model_file": model.save(run),
+    mdir = tmp_path / "model"
+    mdir.mkdir()
+    manifest = {"kind": "single_image", "backend": "lightgbm", "model_file": model.save(mdir),
                 "features": names, "classes": CFG.classes.names, "nodata": 255}
-    (run / "manifest.json").write_text(json.dumps(manifest))
+    run = make_run("run", manifest, {"model.txt": (mdir / "model.txt").read_bytes()})
     return run, manifest
 
 
@@ -105,16 +106,17 @@ def test_predict_image_full_and_window(tmp_path):
     img = _write_image(img_p)
     assert infer_month(img_p) == 6
     out = predict_image(img_p, CFG, run, workers=1, block=32, confidence="margin")
-    with rasterio.open(out) as d:
+    assert out.kind == "predictions" and out.key == "run/single/36RXV_202106_class.tif"
+    with out.read() as lp, rasterio.open(lp) as d:
         full = d.read(1)
     assert full.shape == (50, 70)
     nodata = img[6] >= 2
     assert (full[nodata] == 255).all() and (full[~nodata] < 4).all()
     for suffix in ("proba", "confidence"):
-        assert out.with_name(out.name.replace("class", suffix)).exists()
+        assert out.sibling(out.name.replace("class", suffix)).exists()
     # a window gives the same labels as the same area of the full prediction (halo uses real neighbours)
     out_w = predict_image(img_p, CFG, run, window=(20, 10, 30, 25), workers=1, block=16)
-    with rasterio.open(out_w) as d:
+    with out_w.read() as lp, rasterio.open(lp) as d:
         win = d.read(1)
         assert d.transform.c == 500000 + 20 * 10 and d.transform.f == 3500000 - 10 * 10
     np.testing.assert_array_equal(win, full[10:35, 20:50])
@@ -128,7 +130,7 @@ def test_predict_rejects_bad_inputs(tmp_path):
         predict_image(img_p, CFG, run)
     with pytest.raises(ValueError, match="outside"):
         predict_image(img_p, CFG, run, month=3, window=(60, 0, 30, 10))
-    bad = json.loads((run / "manifest.json").read_text())
+    bad = (run / "manifest.json").read_json()
     bad["kind"] = "annual"
     with pytest.raises(ValueError, match="single-image"):
         check_manifest(bad, CFG)
@@ -230,10 +232,11 @@ def test_predict_classes_only_writes_just_the_class_map(tmp_path):
     _write_image(img_p)
     full = predict_image(img_p, CFG, run, workers=1, block=32, out_dir=tmp_path / "full")
     out = predict_image(img_p, CFG, run, workers=1, block=32, out_dir=tmp_path / "co", classes_only=True)
-    assert sorted(p.name for p in out.parent.iterdir()) == [out.name]
-    with rasterio.open(out) as a, rasterio.open(full) as b:
+    assert out.local_path() == tmp_path / "co" / "36RXV_202106_class.tif"
+    assert sorted(r.name for r in out.parent.list().objects) == [out.name]
+    with out.read() as la, full.read() as lb, rasterio.open(la) as a, rasterio.open(lb) as b:
         np.testing.assert_array_equal(a.read(1), b.read(1))
     # an existing class map is enough to skip when no probabilities are wanted
-    assert predict_image(img_p, CFG, run, out_dir=tmp_path / "co", classes_only=True) == out
+    assert predict_image(img_p, CFG, run, out_dir=tmp_path / "co", classes_only=True).uri == out.uri
     with pytest.raises(ValueError):
         predict_image(img_p, CFG, run, out_dir=tmp_path / "x", classes_only=True, confidence="max")

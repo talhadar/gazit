@@ -7,8 +7,10 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from tests.conftest import make_run
 
 from landcover.config import load_config
+from landcover.runs import read_manifest
 from landcover_v2.builtup_config import BuiltupConfig
 from landcover_v2.builtup_sample import sample_key
 from landcover_v2.builtup_train import KIND, check_parent, load_stage2_dataset, train_stage2
@@ -25,11 +27,8 @@ TRAIN, HOLD = ["36RUV", "36SXA", "36RYV"], CFG.tiles.holdout[0]
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_RUNS", str(tmp_path / "runs"))
-    parent = tmp_path / "parent"
-    parent.mkdir()
-    (parent / "manifest.json").write_text(json.dumps({"kind": "single_image", "config_hash": "abc123"}))
+def env(tmp_path):
+    parent = make_run("parent", {"kind": "single_image", "config_hash": "abc123"})
     names = feature_names(GROUPS)
     rng = np.random.default_rng(0)
     cols = {"tile": [], "label": []}
@@ -62,15 +61,16 @@ def test_train_stage2_run_layout_metrics_and_manifest(env):
     parent, _ = env
     run = train_stage2(2021, CFG, BCFG, parent)
     assert run.name.startswith("v2b_") and (run / "model.txt").exists()
-    cv = json.loads((run / "cv_metrics.json").read_text())
+    cv = (run / "cv_metrics.json").read_json()
     assert cv["task"] == "binary" and set(cv["folds"]) == set(TRAIN)           # hold-out not among the CV folds
     f = cv["folds"][TRAIN[0]]
     assert len(f["precision"]) == len(f["recall"]) == 2 and 0.9 < f["macro_f1"] <= 1
     assert set(cv["per_class_mean"]) == {"building", "other_human_made"}
     assert set(cv["holdout"]) == {HOLD} and cv["holdout"][HOLD]["macro_f1"] > 0.9
-    m = json.loads((run / "manifest.json").read_text())
+    m = read_manifest(run)
     assert m["kind"] == KIND != "single_image"
-    assert m["parent_run"] == str(parent) and m["parent_config_hash"] == "abc123"
+    assert m["parent_run"] == "parent" and not any("/" in str(m[k]) for k in ("parent_run", "sample_table"))
+    assert m["parent_config_hash"] == "abc123"
     assert m["overture_release"] == "R1" and m["features"] == feature_names(GROUPS)
     assert m["thresholds"]["labels"]["building_min_fraction"] == 0.5
     assert m["thresholds"]["bare_soil"]["ndvi_max"] == BCFG.bare_soil.ndvi_max
@@ -81,10 +81,10 @@ def test_baseline_comparison_and_parent_check(env, tmp_path):
     parent, _ = env
     first = train_stage2(2021, CFG, BCFG, parent)
     second = train_stage2(2021, CFG, BCFG, parent, baseline=first)
-    comp = json.loads((second / "comparison.json").read_text())
-    assert comp["baseline"] == str(first) and set(comp["per_tile_macro_f1"]) == set(TRAIN)
-    with pytest.raises(FileNotFoundError, match="parent-run"):
-        check_parent(tmp_path / "nope")
+    comp = (second / "comparison.json").read_json()
+    assert comp["baseline"] == first.name and set(comp["per_tile_macro_f1"]) == set(TRAIN)
+    with pytest.raises(FileNotFoundError, match="nope"):
+        check_parent("nope")
     with pytest.raises(ValueError, match="stage-1"):
         check_parent(first)                                                    # a stage-2 run is not a valid parent
 
@@ -97,9 +97,9 @@ def test_test_set_hook(env, tmp_path):
         train_stage2(2021, CFG, cfg, parent)
     (tmp_path / "ts.geojson").write_text("{}")
     run = train_stage2(2021, CFG, cfg, parent)
-    assert json.loads((run / "manifest.json").read_text())["test_set"] == str(tmp_path / "ts.geojson")
+    assert read_manifest(run)["test_set"] == "ts.geojson"  # a name, not a filesystem path
 
 
 def test_cli_registers_builtup_train():
     a = build_parser().parse_args(["builtup-train", "-c", "x.yaml", "--parent-run", "r"])
-    assert a.parent_run == Path("r") and a.baseline is None
+    assert a.parent_run == "r" and a.baseline is None

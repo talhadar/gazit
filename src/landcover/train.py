@@ -19,7 +19,9 @@ from .backends import get_backend
 from .config import Config
 from .features import feature_names
 from .storage import Ref, as_ref
-from .paths import runs_dir, sample_table_path
+from .paths import sample_table_path
+from .runs import (allocate_run, new_manifest, publish_run, resolve_run, run_id,
+                   staging_dir, utc_stamp)
 from .sample import sample_key
 
 log = logging.getLogger("landcover.train")
@@ -119,19 +121,9 @@ class _Fixed:
     def suggest_float(self, name, *a, **k): return self.p[name]
 
 
-def new_run_dir(cfg: Config) -> Path:
-    """Fresh directory; never reuses an existing one."""
-    base = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S}_{cfg.hash()[:8]}"
-    root = runs_dir()
-    root.mkdir(parents=True, exist_ok=True)
-    for i in range(100):
-        d = root / (base if i == 0 else f"{base}_{i}")
-        try:
-            d.mkdir()
-            return d
-        except FileExistsError:
-            continue
-    raise RuntimeError("could not allocate a run directory")
+def new_run(cfg: Config) -> Ref:
+    """Claim a fresh run id: ``<utc>_<config hash8>`` (``_N`` suffix on collision)."""
+    return allocate_run(f"{utc_stamp()}_{cfg.hash()[:8]}")
 
 
 def compare_runs(before: dict, after: dict) -> dict:
@@ -151,7 +143,7 @@ def compare_runs(before: dict, after: dict) -> dict:
 
 
 def train_model(year: int, cfg: Config, samples: "Ref | Path | str | None" = None,
-                baseline: Path | None = None) -> Path:
+                baseline: "Ref | str | None" = None) -> Ref:
     ref = as_ref(samples) if samples else sample_table_path(year, sample_key(cfg))
     if not ref.exists():
         raise FileNotFoundError(f"{ref} missing; run `sample` first")
@@ -159,7 +151,7 @@ def train_model(year: int, cfg: Config, samples: "Ref | Path | str | None" = Non
         return _train_model(year, cfg, local, baseline)
 
 
-def _train_model(year: int, cfg: Config, samples: Path, baseline: Path | None) -> Path:
+def _train_model(year: int, cfg: Config, samples: Path, baseline: "Ref | str | None") -> Ref:
     backend = get_backend(cfg.model.backend)
     ds = load_dataset(samples, cfg)
     n_classes = max(cfg.classes.names) + 1
@@ -185,30 +177,34 @@ def _train_model(year: int, cfg: Config, samples: Path, baseline: Path | None) -
     rounds = max(cv["best_iteration_median"], 1)
     model = backend.fit(params, ds.X, ds.y, rounds=rounds)
 
-    run = new_run_dir(cfg)
-    model_file = model.save(run)
-    (run / "cv_metrics.json").write_text(json.dumps(cv, indent=2))
+    before = None
     if baseline is not None:
-        before = json.loads((Path(baseline) / "cv_metrics.json").read_text())
-        (run / "comparison.json").write_text(json.dumps({"baseline": str(baseline), **compare_runs(before, cv)}, indent=2))
-    if trials is not None:
-        (run / "tuning_trials.json").write_text(json.dumps(trials, indent=2))
-    gain, split = model.importance()
-    order = np.argsort(-gain)
-    (run / "feature_importance.csv").write_text(
-        "feature,gain,split\n" + "\n".join(f"{ds.features[i]},{gain[i]:.4f},{int(split[i])}" for i in order))
-    manifest = {"backend": backend.name, "model_file": model_file, "features": ds.features,
-                "classes": cfg.classes.names,
-                "nodata": cfg.classes.nodata, "config_hash": cfg.hash(), "year": year,
-                "train_tiles": train_tiles, "label_sources": ["worldcover", "esri"] + (["hand_labels"] if cfg.hand_labels.path else []),
-                "n_hand_labelled": int(hand_n),
-                "sample_table": samples.name, "n_samples": int(len(ds.y)), "n_rounds": rounds,
-                "params": params, "tuned": trials is not None,
-                "best_params": user_params if trials is not None else None,
-                "n_trials": len(trials) if trials is not None else 0,
-                "versions": {backend.name: backend.version(), "numpy": np.__version__,
-                             "python": platform.python_version()},
-                "created": datetime.now(timezone.utc).isoformat()}
-    (run / "manifest.json").write_text(json.dumps(manifest, indent=2))
+        base = resolve_run(baseline)
+        before = (base / "cv_metrics.json").read_json()
+    with staging_dir() as st:
+        model_file = model.save(st)
+        (st / "cv_metrics.json").write_text(json.dumps(cv, indent=2))
+        if before is not None:
+            (st / "comparison.json").write_text(json.dumps({"baseline": run_id(base), **compare_runs(before, cv)}, indent=2))
+        if trials is not None:
+            (st / "tuning_trials.json").write_text(json.dumps(trials, indent=2))
+        gain, split = model.importance()
+        order = np.argsort(-gain)
+        (st / "feature_importance.csv").write_text(
+            "feature,gain,split\n" + "\n".join(f"{ds.features[i]},{gain[i]:.4f},{int(split[i])}" for i in order))
+        manifest = new_manifest(
+            backend=backend.name, model_file=model_file, features=ds.features, classes=cfg.classes.names,
+            nodata=cfg.classes.nodata, config_hash=cfg.hash(), year=year,
+            train_tiles=train_tiles, label_sources=["worldcover", "esri"] + (["hand_labels"] if cfg.hand_labels.path else []),
+            n_hand_labelled=int(hand_n),
+            sample_table=samples.name, n_samples=int(len(ds.y)), n_rounds=rounds,
+            params=params, tuned=trials is not None,
+            best_params=user_params if trials is not None else None,
+            n_trials=len(trials) if trials is not None else 0,
+            versions={backend.name: backend.version(), "numpy": np.__version__,
+                      "python": platform.python_version()},
+            created=datetime.now(timezone.utc).isoformat())
+        run = new_run(cfg)
+        publish_run(run, st, manifest)
     log.info("run written to %s (CV mean macroF1=%.3f)", run, cv["mean_macro_f1"])
     return run

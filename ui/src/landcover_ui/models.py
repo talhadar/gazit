@@ -6,58 +6,54 @@ Class lists and refined output codes come from the manifests, never from code.
 """
 from __future__ import annotations
 
-import json
-import os
 from datetime import datetime, timezone
-from pathlib import Path
+
+from landcover.paths import artifact
+from landcover.runs import MANIFEST, MANIFEST_VERSION
+from landcover.storage import Ref
 
 REFINE_GATE_MACRO_F1 = 0.75   # the accuracy target the stage-2 model has to reach to stop being experimental
 
 
-def runs_root() -> Path:
-    return Path(os.environ.get("LANDCOVER_RUNS", "runs"))
-
-
-def _read_json(path: Path) -> dict | None:
+def _read_json(ref: Ref) -> dict | None:
     try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
+        obj = ref.read_json()
     except (OSError, ValueError):
         return None
     return obj if isinstance(obj, dict) else None
 
 
-def _created(manifest: dict, folder: Path) -> str:
+def _created(manifest: dict, folder: Ref) -> str:
     c = manifest.get("created")
-    if isinstance(c, str) and c:
-        return c
-    return datetime.fromtimestamp(folder.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
+    return c if isinstance(c, str) else ""
 
 
-def _metrics(folder: Path) -> dict:
+def _metrics(folder: Ref) -> dict:
     cv = _read_json(folder / "cv_metrics.json") or {}
     return {"accuracy": cv.get("mean_accuracy"), "macro_f1": cv.get("mean_macro_f1")}
 
 
-def _entry(folder: Path, manifest: dict) -> dict:
-    return {"id": folder.name, "run": str(folder), "created": _created(manifest, folder),
+def _entry(folder: Ref, manifest: dict) -> dict:
+    """``run`` is the run id: portable across machines and storage backends."""
+    return {"id": folder.name, "run": folder.name, "created": _created(manifest, folder),
             "year": manifest.get("year"), "classes": manifest.get("classes") or {},
             **_metrics(folder)}
 
 
-def list_models(root: Path | None = None) -> list[dict]:
-    """Stage-1 models, newest first; each carries its newest matching stage-2 refinement (or ``None``)."""
-    root = Path(root) if root else runs_root()
+def list_models() -> list[dict]:
+    """Stage-1 models, newest first; each carries its newest matching stage-2 refinement (or ``None``).
+    Runs with an old path-based manifest are not offered."""
     stage1, stage2 = [], []
-    for mf in sorted(root.glob("*/manifest.json")):
-        m = _read_json(mf)
-        if not m:
+    for folder in sorted(artifact("runs").list(delimiter=True).prefixes, key=lambda r: r.name):
+        m = _read_json(folder / MANIFEST)
+        if not m or m.get("manifest_version") != MANIFEST_VERSION:
             continue
         kind = m.get("kind")
         if kind == "single_image":
-            stage1.append(_entry(mf.parent, m))
+            stage1.append(_entry(folder, m))
         elif kind == "builtup_stage2":
-            e = _entry(mf.parent, m)
-            e["parent"] = m.get("parent_run_name") or Path(str(m.get("parent_run", ""))).name
+            e = _entry(folder, m)
+            e["parent"] = m.get("parent_run")
             e["output_codes"] = m.get("output_codes") or {}
             stage2.append(e)
     newest = lambda e: (e["created"], e["id"])    # noqa: E731
@@ -77,5 +73,5 @@ def list_models(root: Path | None = None) -> list[dict]:
     return out
 
 
-def find_model(model_id: str, root: Path | None = None) -> dict | None:
-    return next((m for m in list_models(root) if m["id"] == model_id), None)
+def find_model(model_id: str) -> dict | None:
+    return next((m for m in list_models() if m["id"] == model_id), None)

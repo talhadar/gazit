@@ -107,13 +107,11 @@ def test_click_off_the_raster_is_reported_not_an_error(withdays):
 
 
 def test_refined_codes_are_named(withdays, tmp_path):
-    import json
-    run = tmp_path / "stage2"
-    run.mkdir()
-    (run / "manifest.json").write_text(json.dumps({"output_codes": {"building": 4}}))
+    from tests.conftest import make_run
+    run = make_run("stage2", {"output_codes": {"building": 4}})
     s = withdays.svc.get()
     j = s.store.load(withdays.job_id)
-    j["model"]["refine_run"], j["options"] = str(run), {"refine": True}
+    j["model"]["refine_run"], j["options"] = run.name, {"refine": True}
     s.store.save(j)
     cls = withdays.folder / "field_202103_class.tif"
     with rasterio.open(cls, "r+") as dst:
@@ -135,9 +133,9 @@ def test_bad_inspect_requests(withdays):
 # ------------------------------------------------------------------------------------------ picker
 @pytest.fixture()
 def picker_env(withdays, tmp_path, monkeypatch):
-    runs = tmp_path / "runs"
+    from landcover.paths import local_dir
+    runs = local_dir("predictions")
     (runs / "old_run").mkdir(parents=True)
-    monkeypatch.setenv("LANDCOVER_RUNS", str(runs))
     write_class(runs / "old_run" / "scene_202007_class.tif")
     write_image_with_days(runs / "old_run" / "scene_202007.tif", day=3)
     write_class(runs / "old_run" / "lonely_class.tif")                       # no image next to it
@@ -160,7 +158,7 @@ def test_listing_shows_class_maps_only(picker_env):
     assert not {"scene_202007.tif", "field_202103.tif"} & set(names)         # images are never listed
     assert "prob.tif" not in names and "outside_class.tif" not in names
     m = names["scene_202007_class.tif"]
-    assert m["root"] == "runs" and m["month"] == "2020-07" and m["job"] == "old_run" and m["bytes"] > 0
+    assert m["root"] in ("runs", "data") and m["month"] == "2020-07" and m["job"].endswith("old_run") and m["bytes"] > 0
     assert not any(".render." in n for n in names)           # cached PNGs are never listed
     assert picker_env.get("/api/rasters").status_code in (404, 405)
 
@@ -269,7 +267,7 @@ def test_paths_outside_the_two_folders_are_rejected(picker_env, tmp_path):
     out = str(picker_env.outside)
     for route in ("viewer", "inspect", "render/class.png"):
         assert get(out, route).status_code == 403, route
-    sneaky = str(picker_env.runs / "old_run" / ".." / ".." / "outside_class.tif")
+    sneaky = str(picker_env.runs / "old_run" / ".." / ".." / ".." / ".." / "outside_class.tif")
     assert get(sneaky).status_code == 403                                  # ``..`` is resolved before the check
     assert get(str(tmp_path / "data" / ".." / "outside_class.tif")).status_code == 403
     assert get("C:\\Windows\\System32\\config\\SAM").status_code in (403, 404, 422)

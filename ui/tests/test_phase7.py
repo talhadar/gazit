@@ -10,31 +10,28 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from landcover_ui import access  # noqa: E402
 from landcover_ui import app as app_mod  # noqa: E402
+from landcover.paths import local_dir  # noqa: E402
 from landcover_ui.models import list_models  # noqa: E402
+from tests.conftest import make_run  # noqa: E402
 
 RECT = {"type": "Feature", "properties": {}, "geometry": {"type": "Polygon", "coordinates": [[
     [35.20, 32.55], [35.30, 32.55], [35.30, 32.65], [35.20, 32.65], [35.20, 32.55]]]}}
 SECRET = "s3cr3t-value-never-shown"
 
 
-def write_run(root, name, kind, created, parent=None, macro_f1=0.8, acc=0.9):
-    d = root / name
-    d.mkdir(parents=True)
+def write_run(name, kind, created, parent=None, macro_f1=0.8, acc=0.9):
     m = {"kind": kind, "created": created, "classes": {"0": "water", "1": "other"}, "year": 2021}
     if parent:
-        m.update(parent_run_name=parent, parent_run=f"runs/{parent}", output_codes={"building": 4, "other_human_made": 5})
-    (d / "manifest.json").write_text(json.dumps(m))
-    (d / "cv_metrics.json").write_text(json.dumps({"mean_accuracy": acc, "mean_macro_f1": macro_f1}))
+        m.update(parent_run=parent, output_codes={"building": 4, "other_human_made": 5})
+    make_run(name, m, {"cv_metrics.json": json.dumps({"mean_accuracy": acc, "mean_macro_f1": macro_f1})})
 
 
 @pytest.fixture()
-def runs(tmp_path, monkeypatch):
-    root = tmp_path / "runs"
-    write_run(root, "v2_old", "single_image", "2026-01-01T00:00:00+00:00")
-    write_run(root, "v2_new", "single_image", "2026-05-01T00:00:00+00:00")
-    write_run(root, "v2b_a", "builtup_stage2", "2026-05-02T00:00:00+00:00", parent="v2_new", macro_f1=0.745, acc=0.747)
-    monkeypatch.setenv("LANDCOVER_RUNS", str(root))
-    return root
+def runs(tmp_path):
+    write_run("v2_old", "single_image", "2026-01-01T00:00:00+00:00")
+    write_run("v2_new", "single_image", "2026-05-01T00:00:00+00:00")
+    write_run("v2b_a", "builtup_stage2", "2026-05-02T00:00:00+00:00", parent="v2_new", macro_f1=0.745, acc=0.747)
+    return local_dir("runs")
 
 
 @pytest.fixture()
@@ -112,7 +109,13 @@ def test_refinement_only_for_matching_parent_and_labelled_experimental(api):
 def test_unreadable_manifests_are_ignored(runs):
     (runs / "junk").mkdir()
     (runs / "junk" / "manifest.json").write_text("{nope")
-    assert [m["id"] for m in list_models(runs)] == ["v2_new", "v2_old"]
+    assert [m["id"] for m in list_models()] == ["v2_new", "v2_old"]
+
+
+def test_old_path_based_runs_are_not_offered(runs):
+    (runs / "legacy").mkdir()
+    (runs / "legacy" / "manifest.json").write_text(json.dumps({"kind": "single_image", "created": "2027-01-01"}))
+    assert "legacy" not in [m["id"] for m in list_models()]
 
 
 def test_profiles_list_names_only(api):

@@ -25,7 +25,9 @@ from .builtup_sample import sample_key
 from .features import feature_names
 from landcover.storage import Ref, as_ref
 
-from .paths import builtup_sample_table_path, new_builtup_run_dir
+from landcover.runs import new_manifest, publish_run, read_manifest, resolve_run, run_id, staging_dir
+
+from .paths import builtup_sample_table_path, new_builtup_run
 
 log = logging.getLogger("landcover_v2.builtup_train")
 
@@ -51,15 +53,13 @@ def load_stage2_dataset(path: Path, bcfg: BuiltupConfig, cfg: Config) -> tuple[D
     return train, (Dataset(X[held], y[held], tiles[held], feats) if held.any() else None)
 
 
-def check_parent(parent_run: Path) -> dict:
-    """Read and validate the stage-1 run this model will be chained after."""
-    mf = Path(parent_run) / "manifest.json"
-    if not mf.exists():
-        raise FileNotFoundError(f"{mf} missing; --parent-run must be a trained v2 stage-1 run")
-    manifest = json.loads(mf.read_text())
+def check_parent(parent_run: "Ref | str") -> tuple[Ref, dict]:
+    """Resolve and validate the stage-1 run this model will be chained after."""
+    parent = resolve_run(parent_run)
+    manifest = read_manifest(parent)
     if manifest.get("kind") != "single_image":
-        raise ValueError(f"{parent_run} is not a v2 single-image (stage-1) run (kind={manifest.get('kind')!r})")
-    return manifest
+        raise ValueError(f"{parent} is not a v2 single-image (stage-1) run (kind={manifest.get('kind')!r})")
+    return parent, manifest
 
 
 def holdout_metrics(model, ds: Dataset) -> dict:
@@ -96,8 +96,8 @@ def _nanmean(vals: list) -> float | None:
     return round(float(np.mean(v)), 4) if v else None
 
 
-def train_stage2(year: int, cfg: Config, bcfg: BuiltupConfig, parent_run: Path,
-                 samples: "Ref | Path | str | None" = None, baseline: Path | None = None) -> Path:
+def train_stage2(year: int, cfg: Config, bcfg: BuiltupConfig, parent_run: "Ref | str",
+                 samples: "Ref | Path | str | None" = None, baseline: "Ref | str | None" = None) -> Ref:
     ref = as_ref(samples) if samples else builtup_sample_table_path(year, sample_key(bcfg, cfg))
     if not ref.exists():
         raise FileNotFoundError(f"{ref} missing; run `builtup-sample` first")
@@ -105,9 +105,9 @@ def train_stage2(year: int, cfg: Config, bcfg: BuiltupConfig, parent_run: Path,
         return _train_stage2(year, cfg, bcfg, parent_run, local, baseline)
 
 
-def _train_stage2(year: int, cfg: Config, bcfg: BuiltupConfig, parent_run: Path, samples: Path,
-                  baseline: Path | None) -> Path:
-    parent = check_parent(parent_run)
+def _train_stage2(year: int, cfg: Config, bcfg: BuiltupConfig, parent_run: "Ref | str", samples: Path,
+                  baseline: "Ref | str | None") -> Ref:
+    parent_ref, parent = check_parent(parent_run)
     backend = get_backend(cfg.model.backend)
     ts = bcfg.evaluation.test_set
     if ts is not None and not Path(ts).exists():
@@ -140,35 +140,39 @@ def _train_stage2(year: int, cfg: Config, bcfg: BuiltupConfig, parent_run: Path,
     cv = {"task": "binary", "classes": {str(k): v for k, v in CLASS_NAMES.items()}, **cv,
           "per_class_mean": _summary(cv), "threshold_report": thr, "holdout": holdout_metrics(model, hold) if hold is not None else {}}
 
-    run = new_builtup_run_dir(bcfg.sample_fingerprint())
-    model_file = model.save(run)
-    (run / "cv_metrics.json").write_text(json.dumps(cv, indent=2))
+    before = None
     if baseline is not None:
-        before = json.loads((Path(baseline) / "cv_metrics.json").read_text())
-        (run / "comparison.json").write_text(json.dumps({"baseline": str(baseline), **compare_runs(before, cv)}, indent=2))
-    if trials is not None:
-        (run / "tuning_trials.json").write_text(json.dumps(trials, indent=2))
-    gain, split = model.importance()
-    order = np.argsort(-gain)
-    (run / "feature_importance.csv").write_text(
-        "feature,gain,split\n" + "\n".join(f"{ds.features[i]},{gain[i]:.4f},{int(split[i])}" for i in order))
-    manifest = {"kind": KIND, "backend": backend.name, "model_file": model_file, "features": ds.features,
-                "classes": {str(k): v for k, v in CLASS_NAMES.items()}, "positive_class": BUILDING,
-                "output_codes": {"building": OUT_BUILDING, "other_human_made": OUT_OTHER},
-                "parent_run": str(parent_run), "parent_run_name": Path(parent_run).name,
-                "parent_config_hash": parent.get("config_hash"),
-                "overture_release": bcfg.overture.release,
-                "label_fingerprint": bcfg.label_fingerprint(), "sample_fingerprint": bcfg.sample_fingerprint(),
-                "thresholds": {"labels": bcfg.labels.model_dump(), "bare_soil": bcfg.bare_soil.model_dump()},
-                "feature_groups": list(bcfg.features.groups),
-                "config_hash": cfg.hash(), "year": year, "train_tiles": train_tiles,
-                "holdout_tiles": sorted(set(hold.tiles)) if hold is not None else [],
-                "test_set": str(ts) if ts is not None else None,
-                "sample_table": samples.name, "n_samples": int(len(ds.y)), "n_rounds": rounds,
-                "params": params, "tuned": trials is not None,
-                "versions": {backend.name: backend.version(), "numpy": np.__version__,
-                             "python": platform.python_version()},
-                "created": datetime.now(timezone.utc).isoformat()}
-    (run / "manifest.json").write_text(json.dumps(manifest, indent=2))
+        base = resolve_run(baseline)
+        before = (base / "cv_metrics.json").read_json()
+    with staging_dir() as st:
+        model_file = model.save(st)
+        (st / "cv_metrics.json").write_text(json.dumps(cv, indent=2))
+        if before is not None:
+            (st / "comparison.json").write_text(json.dumps({"baseline": run_id(base), **compare_runs(before, cv)}, indent=2))
+        if trials is not None:
+            (st / "tuning_trials.json").write_text(json.dumps(trials, indent=2))
+        gain, split = model.importance()
+        order = np.argsort(-gain)
+        (st / "feature_importance.csv").write_text(
+            "feature,gain,split\n" + "\n".join(f"{ds.features[i]},{gain[i]:.4f},{int(split[i])}" for i in order))
+        manifest = new_manifest(
+            kind=KIND, backend=backend.name, model_file=model_file, features=ds.features,
+            classes={str(k): v for k, v in CLASS_NAMES.items()}, positive_class=BUILDING,
+            output_codes={"building": OUT_BUILDING, "other_human_made": OUT_OTHER},
+            parent_run=run_id(parent_ref), parent_config_hash=parent.get("config_hash"),
+            overture_release=bcfg.overture.release,
+            label_fingerprint=bcfg.label_fingerprint(), sample_fingerprint=bcfg.sample_fingerprint(),
+            thresholds={"labels": bcfg.labels.model_dump(), "bare_soil": bcfg.bare_soil.model_dump()},
+            feature_groups=list(bcfg.features.groups),
+            config_hash=cfg.hash(), year=year, train_tiles=train_tiles,
+            holdout_tiles=sorted(set(hold.tiles)) if hold is not None else [],
+            test_set=Path(str(ts)).name if ts is not None else None,  # a name, never a filesystem path
+            sample_table=samples.name, n_samples=int(len(ds.y)), n_rounds=rounds,
+            params=params, tuned=trials is not None,
+            versions={backend.name: backend.version(), "numpy": np.__version__,
+                      "python": platform.python_version()},
+            created=datetime.now(timezone.utc).isoformat())
+        run = new_builtup_run(bcfg.sample_fingerprint())
+        publish_run(run, st, manifest)
     log.info("stage-2 run written to %s (CV mean macroF1=%.3f)", run, cv["mean_macro_f1"])
     return run

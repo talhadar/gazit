@@ -44,3 +44,14 @@ def local(ref) -> Path:
     p = ref.backend.local_path(ref._full)
     assert p is not None, f"{ref} is not on local storage"
     return p
+
+
+def make_run(name: str, manifest: dict | None = None, files: dict | None = None) -> Ref:
+    """Allocate a run id and publish a run with the given files and (new-format) manifest."""
+    from landcover.runs import allocate_run, new_manifest, publish_run, staging_dir
+    run = allocate_run(name)
+    with staging_dir() as st:
+        for fname, data in (files or {}).items():
+            (st / fname).write_bytes(data if isinstance(data, bytes) else data.encode())
+        publish_run(run, st, new_manifest(**(manifest or {})))
+    return run

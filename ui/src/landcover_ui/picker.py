@@ -14,7 +14,6 @@ from pathlib import Path
 import rasterio
 import rasterio.errors
 
-from .models import runs_root
 
 SUFFIXES = {".tif", ".tiff"}
 MAX_SCAN = 4000          # raster headers examined per listing
@@ -35,8 +34,14 @@ def data_root() -> Path:
     return jobs.parent if jobs is not None else Path(".")
 
 
+def predictions_root() -> Path:
+    """Where run predictions (class maps) live; the picker's "runs" folder."""
+    from landcover.paths import local_dir
+    return local_dir("predictions") or Path(".")
+
+
 def roots() -> dict[str, Path]:
-    return {"data": data_root(), "runs": runs_root()}
+    return {"data": data_root(), "runs": predictions_root()}
 
 
 def _resolved_roots(output_roots: Iterable[Path | str] = ()) -> dict[str, Path]:

@@ -100,11 +100,10 @@ def test_viewer_lists_only_finished_months_with_bounds_and_legend(job):
 
 
 def test_refined_classes_join_the_legend_with_their_names(job, tmp_path):
-    run = tmp_path / "stage2"
-    run.mkdir()
-    (run / "manifest.json").write_text(json.dumps({"output_codes": {"building": 4, "other_human_made": 5}}))
+    from tests.conftest import make_run
+    run = make_run("stage2", {"output_codes": {"building": 4, "other_human_made": 5}})
     j = job.svc.get().store.load(job.job_id)
-    j["model"]["refine_run"], j["options"] = str(run), {"refine": True}
+    j["model"]["refine_run"], j["options"] = run.name, {"refine": True}
     job.svc.get().store.save(j)
     v = job.get(f"/api/jobs/{job.job_id}/viewer").json()
     rows = {r["code"]: r for r in v["legend"]}

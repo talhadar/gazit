@@ -22,7 +22,9 @@ from landcover.train import Dataset, compare_runs, cross_validate, tune
 from .features import feature_names
 from landcover.storage import Ref, as_ref
 
-from .paths import new_run_dir, sample_table_path
+from landcover.runs import new_manifest, publish_run, resolve_run, run_id, staging_dir
+
+from .paths import new_run, sample_table_path
 
 log = logging.getLogger("landcover_v2.train")
 
@@ -42,7 +44,7 @@ def load_dataset(path: Path, cfg: Config) -> Dataset:
 
 
 def train_model(year: int, cfg: Config, samples: "Ref | Path | str | None" = None,
-                baseline: Path | None = None) -> Path:
+                baseline: "Ref | str | None" = None) -> Ref:
     ref = as_ref(samples) if samples else sample_table_path(year, sample_key(cfg))
     if not ref.exists():
         raise FileNotFoundError(f"{ref} missing; run `sample` first")
@@ -50,7 +52,7 @@ def train_model(year: int, cfg: Config, samples: "Ref | Path | str | None" = Non
         return _train_model(year, cfg, local, baseline)
 
 
-def _train_model(year: int, cfg: Config, samples: Path, baseline: Path | None) -> Path:
+def _train_model(year: int, cfg: Config, samples: Path, baseline: "Ref | str | None") -> Ref:
     backend = get_backend(cfg.model.backend)
     ds = load_dataset(samples, cfg)
     n_classes = max(cfg.classes.names) + 1
@@ -72,26 +74,31 @@ def _train_model(year: int, cfg: Config, samples: Path, baseline: Path | None) -
     rounds = max(cv["best_iteration_median"], 1)
     model = backend.fit(params, ds.X, ds.y, rounds=rounds)
 
-    run = new_run_dir(cfg)
-    model_file = model.save(run)
-    (run / "cv_metrics.json").write_text(json.dumps(cv, indent=2))
+    before = None
     if baseline is not None:
-        before = json.loads((Path(baseline) / "cv_metrics.json").read_text())
-        (run / "comparison.json").write_text(json.dumps({"baseline": str(baseline), **compare_runs(before, cv)}, indent=2))
-    if trials is not None:
-        (run / "tuning_trials.json").write_text(json.dumps(trials, indent=2))
-    gain, split = model.importance()
-    order = np.argsort(-gain)
-    (run / "feature_importance.csv").write_text(
-        "feature,gain,split\n" + "\n".join(f"{ds.features[i]},{gain[i]:.4f},{int(split[i])}" for i in order))
-    manifest = {"kind": "single_image", "backend": backend.name, "model_file": model_file,
-                "features": ds.features, "classes": cfg.classes.names, "nodata": cfg.classes.nodata,
-                "config_hash": cfg.hash(), "year": year, "train_tiles": train_tiles,
-                "n_hand_labelled": hand_n, "sample_table": samples.name, "n_samples": int(len(ds.y)),
-                "n_rounds": rounds, "params": params, "tuned": trials is not None,
-                "versions": {backend.name: backend.version(), "numpy": np.__version__,
-                             "python": platform.python_version()},
-                "created": datetime.now(timezone.utc).isoformat()}
-    (run / "manifest.json").write_text(json.dumps(manifest, indent=2))
+        base = resolve_run(baseline)
+        before = (base / "cv_metrics.json").read_json()
+    with staging_dir() as st:
+        model_file = model.save(st)
+        (st / "cv_metrics.json").write_text(json.dumps(cv, indent=2))
+        if before is not None:
+            (st / "comparison.json").write_text(json.dumps({"baseline": run_id(base), **compare_runs(before, cv)}, indent=2))
+        if trials is not None:
+            (st / "tuning_trials.json").write_text(json.dumps(trials, indent=2))
+        gain, split = model.importance()
+        order = np.argsort(-gain)
+        (st / "feature_importance.csv").write_text(
+            "feature,gain,split\n" + "\n".join(f"{ds.features[i]},{gain[i]:.4f},{int(split[i])}" for i in order))
+        manifest = new_manifest(
+            kind="single_image", backend=backend.name, model_file=model_file,
+            features=ds.features, classes=cfg.classes.names, nodata=cfg.classes.nodata,
+            config_hash=cfg.hash(), year=year, train_tiles=train_tiles,
+            n_hand_labelled=hand_n, sample_table=samples.name, n_samples=int(len(ds.y)),
+            n_rounds=rounds, params=params, tuned=trials is not None,
+            versions={backend.name: backend.version(), "numpy": np.__version__,
+                      "python": platform.python_version()},
+            created=datetime.now(timezone.utc).isoformat())
+        run = new_run(cfg)
+        publish_run(run, st, manifest)
     log.info("run written to %s (CV mean macroF1=%.3f)", run, cv["mean_macro_f1"])
     return run

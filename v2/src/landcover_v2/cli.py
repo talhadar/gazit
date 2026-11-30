@@ -30,9 +30,9 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--tiles", "-t", nargs="+", type=_tile, metavar="TILE",
                             help="default: training tiles from config")
         if name == "train":
-            sp.add_argument("--baseline", type=Path, help="earlier v2 run; writes comparison.json")
+            sp.add_argument("--baseline", metavar="RUN", help="earlier v2 run (id or URI); writes comparison.json")
         if name == "predict":
-            sp.add_argument("--run", type=Path, required=True, help="trained v2 run directory")
+            sp.add_argument("--run", required=True, metavar="RUN", help="trained v2 run: a run id or full URI")
             sp.add_argument("--image", "-i", nargs="+", type=Path, required=True,
                             help="one or more monthly composite .tif files, predicted one after another")
             sp.add_argument("--month", "-m", type=int, choices=range(1, 13), metavar="M",
@@ -45,8 +45,8 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--confidence", choices=["max", "margin"])
             sp.add_argument("--classes-only", action="store_true",
                             help="write only the class map (no probability or confidence rasters)")
-            sp.add_argument("--refine-run", type=Path,
-                            help="trained stage-2 run: also split human_made into building / other_human_made")
+            sp.add_argument("--refine-run", metavar="RUN",
+                            help="trained stage-2 run (id or URI): also split human_made into building / other_human_made")
             sp.add_argument("--builtup-config", "-b", type=Path, default=Path("v2/configs/builtup.yaml"),
                             help="stage-2 config (prediction thresholds); used with --refine-run")
     sp = sub.add_parser("builtup-labels", help="Build Overture-based building/other labels for tiles (stage 2)")
@@ -68,9 +68,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("builtup-train", help="Train the stage-2 building vs. other human-made model")
     sp.add_argument("--config", "-c", type=Path, required=True, help="stage-1 config (tiles, year, model settings)")
     sp.add_argument("--builtup-config", "-b", type=Path, default=Path("v2/configs/builtup.yaml"))
-    sp.add_argument("--parent-run", type=Path, required=True, help="the stage-1 v2 run this model refines")
+    sp.add_argument("--parent-run", metavar="RUN", required=True, help="the stage-1 v2 run (id or URI) this model refines")
     sp.add_argument("--year", "-y", type=int)
-    sp.add_argument("--baseline", type=Path, help="earlier stage-2 run; writes comparison.json")
+    sp.add_argument("--baseline", metavar="RUN", help="earlier stage-2 run (id or URI); writes comparison.json")
     sp.add_argument("--verbose", "-v", action="store_true")
     return p
 

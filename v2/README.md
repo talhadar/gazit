@@ -1,7 +1,7 @@
 # v2: single-image classifier
 
 One monthly composite (`data/composites/<tile>/<tile>_YYYYMM.tif`) in, one class map out. Separate from v1:
-it imports the `landcover` package but changes nothing in it, and writes to `v2/samples/` and `runs/v2_*`.
+it imports the `landcover` package but changes nothing in it, and writes samples to the `v2_samples` kind and runs `v2_*` to the `runs` kind.
 The model sees the image's bands/indices, neighbourhood texture (5/11/31 px) and the calendar month.
 Accuracy is lower than the annual v1 model (no seasonal signal) -- check `cv_metrics.json`.
 
@@ -10,14 +10,14 @@ All commands from the project root (`v2/run.sh` sets `PYTHONPATH=v2/src`):
 ```bash
 C=v2/configs/single.yaml
 v2/run.sh sample  -c $C -v                       # all 12 months of the 13 training tiles (needs v1 `labels`)
-v2/run.sh train   -c $C -v [--baseline runs/<v2 run>]
-v2/run.sh predict -c $C --run runs/v2_<...> -i data/composites/36RXV/36RXV_2020*.tif --confidence margin   # one or several images
+v2/run.sh train   -c $C -v [--baseline <v2 run id>]
+v2/run.sh predict -c $C --run v2_<...> -i data/composites/36RXV/36RXV_2020*.tif --confidence margin   # one or several images
 v2/run.sh predict ... --window 4000 4000 1024 1024   # only a pixel window (col row width height)
 PYTHONPATH=v2/src uv run pytest v2/tests -q          # tests
 ```
 
 `-m/--month` is read from a `..._YYYYMM.tif` file name; pass it for other names.
-Output: `<run>/predictions_single/<image>_class.tif` (0 water, 1 agricultural, 2 human-made, 3 other, 255 nodata),
+Output: `predictions/<run_id>/single/<image>_class.tif` (0 water, 1 agricultural, 2 human-made, 3 other, 255 nodata),
 `_proba.tif`, optional `_confidence.tif`.
 
 ## Stage 2: building vs. other human-made
@@ -43,7 +43,7 @@ Land-use spot check (36RUV, release 2026-10-21.0): there are no `parking`/`railw
 ### Phase 3: train the stage-2 model
 
 ```bash
-v2/run.sh builtup-train -c v2/configs/single.yaml --parent-run runs/<stage-1 run> [--baseline runs/<earlier v2b_ run>]
+v2/run.sh builtup-train -c v2/configs/single.yaml --parent-run <stage-1 run id> [--baseline <earlier v2b_ run id>]
 ```
 
 Binary building (1) vs. other human-made (0), same gradient-boosting backend and leave-one-tile-out CV as stage 1,
@@ -80,13 +80,13 @@ is no `holdout` score yet; the shadow threshold (`SHADOW_B08_MAX`) and bare-soil
 ### Phase 5: refined prediction
 
 ```bash
-v2/run.sh predict -c v2/configs/single.yaml --run runs/<stage-1 run> -i <composite.tif> \
-    --refine-run runs/v2b_<stage-2 run> [-b v2/configs/builtup.yaml] [--window COL ROW W H]
+v2/run.sh predict -c v2/configs/single.yaml --run <stage-1 run id> -i <composite.tif> \
+    --refine-run v2b_<stage-2 run id> [-b v2/configs/builtup.yaml] [--window COL ROW W H]
 ```
 
 Without `--refine-run` the command is unchanged. With it, stage 1 runs as usual, then stage 2 runs only on pixels
-stage 1 calls `human_made`. The stage-2 run must have been trained for this stage-1 run (parent run name and config
-hash are checked before any prediction; a mismatch is refused). Written to `<stage-2 run>/predictions_refined/`
+stage 1 calls `human_made`. The stage-2 run must have been trained for this stage-1 run (parent run id and config
+hash are checked before any prediction; a mismatch is refused). Written to `predictions/<stage-2 run id>/refined/`
 (or `--out-dir`):
 
 - `..._refined_class.tif`: 0-3 as in stage 1, plus **4 building** (P >= `prediction.building_min`, default 0.6),

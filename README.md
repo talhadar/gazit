@@ -81,7 +81,7 @@ LANDCOVER_S3_SECRET_KEY=...
 
 **רשימת בדיקה ידנית — החלפת מפתחות CDSE:** קובץ `.env` היה בעבר במעקב git, ולכן המפתחות הישנים של CDSE נחשבים חשופים. יש ליצור מפתחות חדשים בחשבון Copernicus Data Space, לעדכן את `.env`, ולבטל את הישנים לפני הוספת מפתחות ה-bucket.
 
-**מיקומים:** הנתונים נשמרים לפי `storage.yaml` (‏`--storage` או `LANDCOVER_STORAGE`; בלי זה הפקודות נכשלות מיד) והריצות ב-`./runs` (`LANDCOVER_RUNS`). המשתנים `LANDCOVER_DATA` ו-`LANDCOVER_V2_SAMPLES` הוסרו.
+**מיקומים:** הנתונים נשמרים לפי `storage.yaml` (‏`--storage` או `LANDCOVER_STORAGE`; בלי זה הפקודות נכשלות מיד) הריצות תחת סוג ה-`runs` והתחזיות תחת `predictions/<run_id>/`; בכל פקודה ריצה מצוינת במזהה (run id) או ב-URI מלא. המשתנים `LANDCOVER_DATA`, `LANDCOVER_V2_SAMPLES` ו-`LANDCOVER_RUNS` הוסרו.
 
 כל הפקודות מורצות מתיקיית השורש כ-`uv run landcover <שלב> -c configs/v1.yaml ...`.
 **כל שלב אידמפוטנטי:** הרצה חוזרת מדלגת על פלטים שכבר קיימים, וריצה שנקטעה ממשיכה מהמקום שבו נעצרה.
@@ -154,16 +154,16 @@ uv run landcover composite -c configs/v1.yaml -t 36RUV -m 3 --window 4000 4000 1
 אפשר גם כוונון היפר-פרמטרים עם Optuna (`model.tuning.n_trials`, ‏0 = כבוי).
 
 כל אימון יוצר תיקייה חדשה `runs/<timestamp>_<confighash>/` עם `model`, ‏`manifest.json`, ‏`cv_metrics.json` וחשיבות פיצ'רים.
-להשוואה לריצה קודמת: `--baseline runs/<old_run>` (נכתב `comparison.json`).
+להשוואה לריצה קודמת: `--baseline <old_run_id>` (נכתב `comparison.json`).
 
 ### 6. `predict` – חיזוי
 
 ```bash
-uv run landcover predict -c configs/v1.yaml --run runs/<run_id> -t 40RCN 39SWS 37SDB --confidence margin
+uv run landcover predict -c configs/v1.yaml --run <run_id> -t 40RCN 39SWS 37SDB --confidence margin
 ```
 
 עובד בבלוקים של 2048 פיקסלים (בכמה תהליכים במקביל), וריצה שנקטעה ממשיכה מהבלוקים שהסתיימו.
-הפלט ב-`<run>/predictions/`:
+הפלט ב-`predictions/<run_id>/`:
 
 - `<tile>_<year>_class.tif` – מפת המחלקות (עם טבלת צבעים משובצת)
 - `_proba.tif` – 4 ערוצי הסתברות (0-100)
@@ -236,7 +236,7 @@ uv run landcover predict -c configs/v1.yaml --run runs/<run_id> -t 40RCN 39SWS 3
 C=v2/configs/single.yaml
 v2/run.sh sample  -c $C -v
 v2/run.sh train   -c $C -v
-v2/run.sh predict -c $C --run runs/v2_<...> -i data/composites/<tile>/<tile>_202103.tif --confidence margin
+v2/run.sh predict -c $C --run v2_<...> -i data/composites/<tile>/<tile>_202103.tif --confidence margin
 ```
 
 ### אימון על תמונה בודדת: קלט ופיצ'רים
@@ -304,8 +304,8 @@ NDBI ו-NDVI נבחרו גם כבסיס לחלונות המרחביים וההק
 ```bash
 v2/run.sh builtup-labels -c v2/configs/single.yaml -t 36RUV -v
 v2/run.sh builtup-sample ...
-v2/run.sh builtup-train  -c v2/configs/single.yaml --parent-run runs/<שלב-1>
-v2/run.sh predict -c v2/configs/single.yaml --run runs/<שלב-1> -i <composite.tif> --refine-run runs/v2b_<שלב-2>
+v2/run.sh builtup-train  -c v2/configs/single.yaml --parent-run <שלב-1>
+v2/run.sh predict -c v2/configs/single.yaml --run <שלב-1> -i <composite.tif> --refine-run v2b_<שלב-2>
 ```
 
 בחיזוי מעודן: P ≥ 0.6 נותן `4 building`, ‏P ≤ 0.4 נותן `5 other_human_made`, ובאמצע נשאר `2` (בנוי, סוג לא ידוע).

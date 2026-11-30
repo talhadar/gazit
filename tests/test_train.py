@@ -6,6 +6,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from landcover.runs import read_manifest
+
 from landcover import train as T
 from landcover.config import load_config
 from landcover.features import feature_names
@@ -37,31 +39,30 @@ def _cfg(backend="lightgbm", n_trials=0):
     return CFG.model_copy(update={"model": m})
 
 
-def test_train_run(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_RUNS", str(tmp_path / "runs"))
+def test_train_run(tmp_path):
     s = tmp_path / "s.parquet"
     _table(s, ["36RUV", "36SXA", "36RYV"])
     run = T.train_model(2021, _cfg(), s)
-    assert {p.name for p in run.iterdir()} == {"model.txt", "cv_metrics.json", "manifest.json",
-                                                "feature_importance.csv"}
-    man = json.loads((run / "manifest.json").read_text())
+    assert {p.name for p in run.list().objects} == {"model.txt", "cv_metrics.json", "manifest.json",
+                                                    "feature_importance.csv", ".claim"}
+    man = read_manifest(run)
+    assert man["manifest_version"] == 2 and "/" not in run.name
     assert man["features"] == feature_names(CFG.features.groups)
     assert man["train_tiles"] == ["36RUV", "36RYV", "36SXA"]
-    assert set(json.loads((run / "cv_metrics.json").read_text())["folds"]) == set(man["train_tiles"])
-    assert T.train_model(2021, _cfg(), s) != run  # runs never overwrite
+    assert set((run / "cv_metrics.json").read_json()["folds"]) == set(man["train_tiles"])
+    assert T.train_model(2021, _cfg(), s).name != run.name  # runs never overwrite
 
 
 @pytest.mark.parametrize("backend,fname", [("lightgbm", "model.txt"), ("xgboost", "model.json")])
-def test_tuned_backends_compatible_manifest(tmp_path, monkeypatch, backend, fname):
-    monkeypatch.setenv("LANDCOVER_RUNS", str(tmp_path / "runs"))
+def test_tuned_backends_compatible_manifest(tmp_path, backend, fname):
     s = tmp_path / "s.parquet"
     _table(s, ["36RUV", "36SXA", "36RYV"])
     run = T.train_model(2021, _cfg(backend, n_trials=3), s)
-    man = json.loads((run / "manifest.json").read_text())
+    man = read_manifest(run)
     assert (run / fname).exists() and man["model_file"] == fname and man["backend"] == backend
     assert man["tuned"] and man["n_trials"] == 3 and man["best_params"]
     assert man["features"] == feature_names(CFG.features.groups)
-    assert len(json.loads((run / "tuning_trials.json").read_text())) == 3
+    assert len((run / "tuning_trials.json").read_json()) == 3
     assert (run / "feature_importance.csv").read_text().count("\n") == len(man["features"])
 
 
@@ -80,3 +81,19 @@ def test_compare_runs_reports_deltas():
     r = compare_runs(b, a)
     assert r["mean_macro_f1"]["delta"] == 0.05 and r["per_tile_macro_f1"]["A"]["delta"] == 0.1
     assert r["per_class_f1"]["after"][0] == 0.75
+
+
+def test_baseline_run_id_recorded_and_comparison_written(tmp_path):
+    s = tmp_path / "s.parquet"
+    _table(s, ["36RUV", "36SXA", "36RYV"])
+    first = T.train_model(2021, _cfg(), s)
+    second = T.train_model(2021, _cfg(), s, baseline=first.name)
+    cmp = (second / "comparison.json").read_json()
+    assert cmp["baseline"] == first.name and "mean_macro_f1" in cmp
+
+
+def test_unknown_baseline_fails_before_training_output(tmp_path):
+    s = tmp_path / "s.parquet"
+    _table(s, ["36RUV", "36SXA", "36RYV"])
+    with pytest.raises(FileNotFoundError, match="nope"):
+        T.train_model(2021, _cfg(), s, baseline="nope")

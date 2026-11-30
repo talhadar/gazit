@@ -63,7 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
                             help="predict month M from the 12 composites ending at M (earlier months "
                                  "come from the previous year); default: one annual map")
         if name in ("predict", "evaluate"):
-            sp.add_argument("--run", type=Path, required=True, help="trained run directory")
+            sp.add_argument("--run", required=True, metavar="RUN", help="trained run: a run id or full URI")
         if name == "predict":
             sp.add_argument("--workers", type=int, help="worker processes (default: min(cores-2, 8))")
             sp.add_argument("--force", action="store_true", help="overwrite existing predictions")
@@ -73,8 +73,8 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--force", action="store_true",
                             help="re-query the catalogue / rebuild labels even if outputs exist")
         if name == "train":
-            sp.add_argument("--baseline", type=Path,
-                            help="earlier run directory; writes comparison.json of before/after CV metrics")
+            sp.add_argument("--baseline", metavar="RUN",
+                            help="earlier run (id or URI); writes comparison.json of before/after CV metrics")
     sp = sub.add_parser("mosaic", help=MOSAIC_HELP, description=MOSAIC_HELP)
     sp.add_argument("--config", "-c", type=Path, required=True, help="YAML config file")
     sp.add_argument("--storage", type=Path, help="storage.yaml (default: $LANDCOVER_STORAGE)")
@@ -96,10 +96,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--profile", help="CDSE credentials profile for --download (else env vars)")
     sp.add_argument("--classify", action="store_true",
                     help="also classify each month with the single-image model (needs --model-run and --model-config)")
-    sp.add_argument("--model-run", type=Path, help="trained v2 single-image run directory (with --classify)")
+    sp.add_argument("--model-run", metavar="RUN", help="trained v2 single-image run, id or URI (with --classify)")
     sp.add_argument("--model-config", type=Path, help="v2 config the run was trained with (with --classify)")
-    sp.add_argument("--refine-run", type=Path,
-                    help="stage-2 run: also split human_made into building / other_human_made (experimental)")
+    sp.add_argument("--refine-run", metavar="RUN",
+                    help="stage-2 run (id or URI): also split human_made into building / other_human_made (experimental)")
     sp.add_argument("--builtup-config", type=Path, help="stage-2 config used with --refine-run")
     sp.add_argument("--verbose", "-v", action="store_true")
     return p
@@ -170,8 +170,8 @@ def run_mosaic(args: argparse.Namespace, cfg: Config | None = None) -> int:
 
 def run_stage(name: str, cfg: Config, tiles: list[str], year: int, force: bool = False,
               months: list[int] | None = None, profile: str | None = None,
-              keep_raw: bool = False, run: Path | None = None, workers: int | None = None,
-              confidence: str | None = None, baseline: Path | None = None,
+              keep_raw: bool = False, run: str | None = None, workers: int | None = None,
+              confidence: str | None = None, baseline: str | None = None,
               window: tuple[int, int, int, int] | None = None, plain_name: bool = False) -> int:
     log.info("stage=%s year=%d tiles=%d config_hash=%s", name, year, len(tiles), cfg.hash())
     if name == "search":

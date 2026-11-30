@@ -99,9 +99,8 @@ def sample_table_path(year: int, key: str) -> Ref:
     return samples_dir() / f"samples_{year}_{key}.parquet"
 
 
-def runs_dir() -> Path:
-    # Moves to the run registry (Ref) in the train/predict issue; still a local path until then.
-    return Path(os.environ.get("LANDCOVER_RUNS", "runs"))
+def runs_dir() -> Ref:
+    return artifact("runs")
 
 
 def _period(year: int, month: int | None) -> str:
@@ -109,13 +108,23 @@ def _period(year: int, month: int | None) -> str:
     return str(year) if month is None else f"{year}{month:02d}"
 
 
-def prediction_path(run_dir: Path, tile: str, year: int, month: int | None = None) -> Path:
-    return Path(run_dir) / "predictions" / f"{tile}_{_period(year, month)}_class.tif"
+def _rid(run) -> str:
+    """The run id of a run ref / id / path."""
+    return run.name if isinstance(run, Ref) else Path(str(run)).name
 
 
-def probability_path(run_dir: Path, tile: str, year: int, month: int | None = None) -> Path:
-    return Path(run_dir) / "predictions" / f"{tile}_{_period(year, month)}_proba.tif"
+def predictions_dir(run) -> Ref:
+    """``predictions/<run_id>`` (v1 annual / monthly maps; v2 uses ``single/`` and ``refined/`` below it)."""
+    return artifact("predictions", _rid(run))
 
 
-def confidence_path(run_dir: Path, tile: str, year: int, month: int | None = None) -> Path:
-    return Path(run_dir) / "predictions" / f"{tile}_{_period(year, month)}_confidence.tif"
+def prediction_path(run, tile: str, year: int, month: int | None = None) -> Ref:
+    return predictions_dir(run) / f"{tile}_{_period(year, month)}_class.tif"
+
+
+def probability_path(run, tile: str, year: int, month: int | None = None) -> Ref:
+    return predictions_dir(run) / f"{tile}_{_period(year, month)}_proba.tif"
+
+
+def confidence_path(run, tile: str, year: int, month: int | None = None) -> Ref:
+    return predictions_dir(run) / f"{tile}_{_period(year, month)}_confidence.tif"

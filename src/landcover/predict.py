@@ -7,7 +7,6 @@ hardcode "3 = everything else").
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 import shutil
@@ -23,7 +22,8 @@ from .backends import get_backend
 from .config import Config
 from .features import QUALITY_NODATA, compute_features, feature_names, required_halo
 from .storage import Ref, read_all
-from .paths import composite_path, confidence_path, prediction_path, probability_path
+from .paths import composite_path, confidence_path, prediction_path, probability_path, storage
+from .runs import model_dir, read_manifest, resolve_run, run_id
 
 log = logging.getLogger("landcover.predict")
 
@@ -32,8 +32,8 @@ COLORMAP = {0: (31, 120, 180, 255), 1: (80, 175, 70, 255), 2: (215, 48, 39, 255)
             3: (222, 203, 160, 255), 255: (0, 0, 0, 0)}
 
 
-def load_manifest(run_dir: Path) -> dict:
-    return json.loads((Path(run_dir) / "manifest.json").read_text())
+def load_manifest(run: "Ref | str | Path") -> dict:
+    return read_manifest(resolve_run(run))
 
 
 def check_compatibility(manifest: dict, cfg: Config) -> None:
@@ -150,7 +150,12 @@ def _work(win: tuple[int, int, int, int]):
     return win
 
 
-def _write_cog(path: Path, arr: np.ndarray, profile: dict, colormap: dict | None = None) -> None:
+def _write_cog(path: "Path | Ref", arr: np.ndarray, profile: dict, colormap: dict | None = None) -> None:
+    """Write a COG to a local path, or (for a Ref) through its write context."""
+    if isinstance(path, Ref):
+        with path.write() as p:
+            _write_cog(p, arr, profile, colormap)
+        return
     arr = arr if arr.ndim == 3 else arr[None]
     profile = dict(profile, count=arr.shape[0])
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -163,40 +168,44 @@ def _write_cog(path: Path, arr: np.ndarray, profile: dict, colormap: dict | None
     tmp.unlink()
 
 
-def predict_tile(tile: str, year: int, cfg: Config, run_dir: Path, workers: int | None = None,
+def predict_tile(tile: str, year: int, cfg: Config, run: "Ref | str | Path", workers: int | None = None,
                  block: int = BLOCK, force: bool = False, confidence: str | None = None,
-                 month: int | None = None) -> Path:
-    """Predict a full tile. Writes class, probability (and optional confidence) COGs.
+                 month: int | None = None) -> Ref:
+    """Predict a full tile. Writes class, probability (and optional confidence) COGs to
+    ``predictions/<run_id>/``. ``run`` is a run id or URI.
 
     ``month``: None predicts calendar year ``year``; M predicts the map for month M of ``year`` from the
     12 composites ending at that month (earlier-year composites fill the months after M).
 
     ``confidence``: None (skip), "max" (top probability) or "margin" (top-two difference).
-    Finished blocks are cached under ``predictions/.blocks`` so an interrupted run resumes.
+    Finished blocks are cached in the local cache area so an interrupted run resumes. The class map
+    is written last: its presence means the set is complete.
     """
     if confidence not in (None, "max", "margin"):
         raise ValueError(f"confidence must be None, 'max' or 'margin', not {confidence!r}")
-    run_dir = Path(run_dir)
-    out_path = prediction_path(run_dir, tile, year, month)
-    prob_path, conf_path = probability_path(run_dir, tile, year, month), confidence_path(run_dir, tile, year, month)
+    run = resolve_run(run)
+    rid = run_id(run)
+    out_path = prediction_path(rid, tile, year, month)
+    prob_path, conf_path = probability_path(rid, tile, year, month), confidence_path(rid, tile, year, month)
     done = out_path.exists() and prob_path.exists() and (confidence is None or conf_path.exists())
     if done and not force:
         log.info("%s: prediction exists, skipping", tile)
         return out_path
-    manifest = load_manifest(run_dir)
+    manifest = read_manifest(run)
     check_compatibility(manifest, cfg)
-    with read_all(_composite_refs(tile, year, month)) as paths:
-        return _predict_blocks(tile, cfg, run_dir, manifest, paths, out_path, prob_path, conf_path,
-                               workers, block, force, confidence)
+    # the parent hands workers cached local paths: one revalidation per composite / model per stage
+    with read_all(_composite_refs(tile, year, month)) as paths, model_dir(run, manifest["model_file"]) as mdir:
+        return _predict_blocks(tile, cfg, mdir, manifest, paths, out_path, prob_path, conf_path,
+                               workers, block, force, confidence, rid)
 
 
 def _predict_blocks(tile, cfg, run_dir, manifest, paths, out_path, prob_path, conf_path,
-                    workers, block, force, confidence) -> Path:
+                    workers, block, force, confidence, rid) -> Ref:
     shape = _check_composites(paths)
     H, W = shape
     groups, halo, nodata = list(cfg.features.groups), required_halo(cfg.features.groups), cfg.classes.nodata
     n_classes = len(cfg.classes.names)
-    block_dir = out_path.parent / ".blocks" / f"{tile}_{out_path.name.split('_')[1]}_b{block}"
+    block_dir = storage().resolved_cache_root / "blocks" / rid / f"{tile}_{out_path.name.split('_')[1]}_b{block}"
     if force and block_dir.exists():
         shutil.rmtree(block_dir)
     block_dir.mkdir(parents=True, exist_ok=True)
@@ -226,10 +235,10 @@ def _predict_blocks(tile, cfg, run_dir, manifest, paths, out_path, prob_path, co
         profile = dict(driver="GTiff", dtype="uint8", height=H, width=W, crs=src.crs,
                        transform=src.transform, nodata=nodata, tiled=True, blockxsize=512,
                        blockysize=512, compress="deflate")
-    _write_cog(out_path, result, profile, COLORMAP)
     _write_cog(prob_path, prob, profile)
     if confidence:
         _write_cog(conf_path, confidence_from_proba(prob, confidence, nodata), profile)
+    _write_cog(out_path, result, profile, COLORMAP)  # last: marks the prediction complete
     shutil.rmtree(block_dir)
     log.info("%s: wrote %s", tile, out_path)
     return out_path
