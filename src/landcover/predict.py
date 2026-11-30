@@ -22,6 +22,7 @@ from rasterio.windows import Window
 from .backends import get_backend
 from .config import Config
 from .features import QUALITY_NODATA, compute_features, feature_names, required_halo
+from .storage import Ref, read_all
 from .paths import composite_path, confidence_path, prediction_path, probability_path
 
 log = logging.getLogger("landcover.predict")
@@ -59,12 +60,12 @@ def window_months(year: int, month: int | None) -> list[tuple[int, int]]:
     return [(year if m <= month else year - 1, m) for m in range(1, 13)]
 
 
-def _composite_paths(tile: str, year: int, month: int | None = None) -> list[Path]:
-    paths = [composite_path(tile, y, m) for y, m in window_months(year, month)]
-    missing = [p.name for p in paths if not p.exists()]
+def _composite_refs(tile: str, year: int, month: int | None = None) -> list[Ref]:
+    refs = [composite_path(tile, y, m) for y, m in window_months(year, month)]
+    missing = [r.name for r in refs if not r.exists()]
     if missing:
         raise FileNotFoundError(f"{tile}: missing composites {missing}; run `composite` first")
-    return paths
+    return refs
 
 
 def _check_composites(paths: list[Path]) -> tuple[int, int]:
@@ -184,7 +185,13 @@ def predict_tile(tile: str, year: int, cfg: Config, run_dir: Path, workers: int 
         return out_path
     manifest = load_manifest(run_dir)
     check_compatibility(manifest, cfg)
-    paths = _composite_paths(tile, year, month)
+    with read_all(_composite_refs(tile, year, month)) as paths:
+        return _predict_blocks(tile, cfg, run_dir, manifest, paths, out_path, prob_path, conf_path,
+                               workers, block, force, confidence)
+
+
+def _predict_blocks(tile, cfg, run_dir, manifest, paths, out_path, prob_path, conf_path,
+                    workers, block, force, confidence) -> Path:
     shape = _check_composites(paths)
     H, W = shape
     groups, halo, nodata = list(cfg.features.groups), required_halo(cfg.features.groups), cfg.classes.nodata

@@ -238,11 +238,9 @@ def test_safe_name():
 
 
 def test_default_cache_check_uses_composite_path(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path))
     from landcover.paths import composite_path
     p = composite_path("36AAA", 2024, 11)
-    p.parent.mkdir(parents=True)
-    p.write_bytes(b"x")
+    p.write_text("x")
     aoi = parse_aoi(poly(35.2, 31.2, 35.5, 31.5))
     plan = build_plan(aoi, "2024-11", "2024-12", today=date(2025, 1, 1), grid=grid())
     st = {(c["tile"], c["month"]): c["status"] for c in plan["composites"]}

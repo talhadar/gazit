@@ -23,6 +23,8 @@ from .builtup_config import BuiltupConfig
 from .builtup_labels import BUILDING, OTHER
 from .builtup_sample import sample_key
 from .features import feature_names
+from landcover.storage import Ref, as_ref
+
 from .paths import builtup_sample_table_path, new_builtup_run_dir
 
 log = logging.getLogger("landcover_v2.builtup_train")
@@ -94,13 +96,19 @@ def _nanmean(vals: list) -> float | None:
     return round(float(np.mean(v)), 4) if v else None
 
 
-def train_stage2(year: int, cfg: Config, bcfg: BuiltupConfig, parent_run: Path, samples: Path | None = None,
-                 baseline: Path | None = None) -> Path:
+def train_stage2(year: int, cfg: Config, bcfg: BuiltupConfig, parent_run: Path,
+                 samples: "Ref | Path | str | None" = None, baseline: Path | None = None) -> Path:
+    ref = as_ref(samples) if samples else builtup_sample_table_path(year, sample_key(bcfg, cfg))
+    if not ref.exists():
+        raise FileNotFoundError(f"{ref} missing; run `builtup-sample` first")
+    with ref.read() as local:
+        return _train_stage2(year, cfg, bcfg, parent_run, local, baseline)
+
+
+def _train_stage2(year: int, cfg: Config, bcfg: BuiltupConfig, parent_run: Path, samples: Path,
+                  baseline: Path | None) -> Path:
     parent = check_parent(parent_run)
     backend = get_backend(cfg.model.backend)
-    samples = samples or builtup_sample_table_path(year, sample_key(bcfg, cfg))
-    if not samples.exists():
-        raise FileNotFoundError(f"{samples} missing; run `builtup-sample` first")
     ts = bcfg.evaluation.test_set
     if ts is not None and not Path(ts).exists():
         raise FileNotFoundError(f"evaluation.test_set {ts} does not exist")

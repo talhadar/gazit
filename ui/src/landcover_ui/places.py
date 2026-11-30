@@ -22,7 +22,7 @@ from shapely.geometry import box, mapping, shape
 from shapely.ops import unary_union
 
 from landcover.aoi import load_grid
-from landcover.paths import data_dir
+from landcover.paths import local_dir, storage
 
 DEFAULT_GEOCODER_URL = "https://nominatim.openstreetmap.org"
 USER_AGENT = "landcover-ui/0.1 (place search)"   # generic on purpose: no personal details
@@ -72,9 +72,8 @@ def geocoder_url() -> str:
 
 
 def cache_dir() -> Path:
-    """Boundary cache folder: ``LANDCOVER_PLACES_CACHE``, else ``<data>/places``."""
-    env = os.environ.get("LANDCOVER_PLACES_CACHE")
-    return Path(env) if env else data_dir() / "places"
+    """Boundary cache folder: always local, under the storage config's cache root."""
+    return storage().resolved_cache_root / "places"
 
 
 def _get(path: str, params: dict[str, Any]) -> Any:
@@ -208,7 +207,10 @@ def simplify_geometry(geom: dict, tolerance: float | None = None) -> dict:
 def land_mask_path() -> Path:
     """Land polygons built by ``scripts/build_land_mask.py``: ``LANDCOVER_LAND_MASK``, else ``<data>/land/land.parquet``."""
     env = os.environ.get("LANDCOVER_LAND_MASK")
-    return Path(env) if env else data_dir() / "land" / "land.parquet"
+    if env:
+        return Path(env)
+    root = local_dir("land")
+    return (root if root is not None else Path("land")) / "land.parquet"
 
 
 def clip_to_land(geom: dict) -> dict:

@@ -1,7 +1,6 @@
 """Multi-tile, 12-month composite runs with progress logging and an attention report."""
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass, field
 
@@ -31,7 +30,7 @@ def month_report(tile: str, year: int, month: int, window: Window | None = None,
     p = composite_stats_path(tile, year, month, window, plain_name)
     if not (composite_path(tile, year, month, window, plain_name).exists() and p.exists()):
         return None
-    st = json.loads(p.read_text())
+    st = p.read_json()
     st.update(tile=tile, month=month)
     st["needs_attention"] = (st["pct_fallback"] + st["pct_nodata"]) >= ATTENTION_BAD_PCT
     return st

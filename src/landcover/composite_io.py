@@ -20,6 +20,7 @@ from .config import Config
 from .paths import Window, composite_path, composite_stats_path, raw_dir
 from .s3fetch import Fetcher
 from .search import Scene
+from .storage import Ref, as_ref
 
 log = logging.getLogger("landcover.composite")
 
@@ -29,25 +30,26 @@ BOA_OFFSET = 1000
 OFFSET_FROM_BASELINE = 4.0
 
 
-def delete_month_composites(tiles: list[str], year: int, month: int) -> list[tuple[Path, int]]:
+def delete_month_composites(tiles: list[str], year: int, month: int) -> list[tuple[Ref, int]]:
     """Free the disk of a month's full-tile composites: for every tile delete the composite and each sibling
     sharing its stem (render PNGs, ``.aux.xml``...), except the small ``.stats.json``. Missing files are ignored.
-    Returns ``(path, size in bytes)`` of everything deleted."""
-    deleted: list[tuple[Path, int]] = []
+    Only composites on local storage are deleted (shared object storage is left alone).
+    Returns ``(ref, size in bytes)`` of everything deleted."""
+    deleted: list[tuple[Ref, int]] = []
     for tile in tiles:
         tif = composite_path(tile, year, month)
-        keep = composite_stats_path(tile, year, month)
-        if not tif.parent.is_dir():
+        if tif.local_path() is None:
             continue
-        for f in sorted(tif.parent.glob(f"{tif.stem}.*")):
-            if f == keep or not f.is_file():
+        keep = composite_stats_path(tile, year, month)
+        stem = tif.name[: -len(tif.suffix)]
+        for f in sorted(tif.parent.list(delimiter=True).objects, key=lambda r: r.key):
+            if f.key == keep.key or not f.name.startswith(stem + "."):
                 continue
-            try:
-                size = f.stat().st_size
-                f.unlink()
-            except FileNotFoundError:
+            info = f.stat()
+            if info is None:
                 continue
-            deleted.append((f, size))
+            f.delete()
+            deleted.append((f, info.size))
     return deleted
 
 
@@ -89,17 +91,15 @@ def _read_bands(fetcher: Fetcher, scene: Scene, shape: tuple[int, int],
     return out
 
 
-def _write_cog(path: Path, stack: np.ndarray, transform: Affine, crs, names: list[str] | None = BAND_NAMES) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+def _write_cog(out: "Ref | Path", stack: np.ndarray, transform: Affine, crs, names: list[str] | None = BAND_NAMES) -> None:
     profile = dict(driver="COG", dtype="int16", count=stack.shape[0], height=stack.shape[1],
                    width=stack.shape[2], crs=crs, transform=transform, compress="DEFLATE",
                    predictor=2, blocksize=512, overview_resampling="nearest")
-    with rasterio.open(tmp, "w", **profile) as dst:
-        dst.write(stack)
-        for i, name in enumerate(names or [], 1):
-            dst.set_band_description(i, name)
-    tmp.replace(path)
+    with as_ref(out).write() as tmp:
+        with rasterio.open(tmp, "w", **profile) as dst:
+            dst.write(stack)
+            for i, name in enumerate(names or [], 1):
+                dst.set_band_description(i, name)
 
 
 def composite_stats(result, n_scenes: int, scene_ids: list[str]) -> dict:
@@ -145,7 +145,7 @@ def _discard_cached(path: Path) -> None:
 
 def build_month(tile: str, year: int, month: int, scenes: list[Scene], fetcher: Fetcher,
                 cfg: Config, keep_raw: bool = False, window: Window | None = None,
-                plain_name: bool = False) -> Path | None:
+                plain_name: bool = False) -> Ref | None:
     """Build one tile-month composite. Idempotent: returns the existing file if present.
     With ``window`` (col, row, w, h in 10 m pixels) planning is scoped to the window, so only
     acquisitions needed to cover it are band-fetched, and only the window is written (to a
@@ -201,11 +201,12 @@ def build_month(tile: str, year: int, month: int, scenes: list[Scene], fetcher: 
     result = composite_month(acqs, params_from_config(cfg), shape_10m=shape, on_done=on_done,
                              crop=window)
 
-    _write_cog(out, result.stack(), transform10, crs)
     stats = composite_stats(result, len(month_scenes), [s.product_id for s in month_scenes])
     stats.update(scenes_downloaded=bands_loaded, scenes_skipped=len(month_scenes) - bands_loaded,
                  mb_downloaded=round(transferred / 1e6, 3))
-    composite_stats_path(tile, year, month, window, plain_name).write_text(json.dumps(stats, indent=1))
+    # the composite itself is the "done" marker, so it is written last (stats first)
+    composite_stats_path(tile, year, month, window, plain_name).write_json(stats, indent=1)
+    _write_cog(out, result.stack(), transform10, crs)
     if not keep_raw:
         freed = cleanup_raw(month_scenes)
         log.info("%s %d-%02d: raw cache cleared (%.0f MB)", tile, year, month, freed / 1e6)

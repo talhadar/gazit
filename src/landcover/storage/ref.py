@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterator
@@ -111,6 +111,11 @@ class Ref:
         return self.sibling(stem + suffix)
 
     # -- operations ---------------------------------------------------------------------
+    def local_path(self) -> Path | None:
+        """The real filesystem path for refs on a local backend, else None. Only for local-only
+        operations (revealing a folder, listing a directory); read/write through ``read``/``write``."""
+        return self.backend.local_path(self._full)
+
     def stat(self) -> ObjectInfo | None:
         return self.backend.head(self._full)
 
@@ -195,3 +200,15 @@ def _backend(spec: LocalBackendSpec | S3BackendSpec, config: StorageConfig) -> B
     if isinstance(spec, LocalBackendSpec):
         return LocalBackend(spec.root)
     return S3Backend(_client(spec), spec.bucket, spec.prefix, cache=_cache(config))
+
+
+def as_ref(x: "Ref | str | Path", config: StorageConfig | None = None) -> Ref:
+    """``x`` itself if already a Ref, else a location ref parsed from a local path / URI."""
+    return x if isinstance(x, Ref) else Ref.parse(x, config)
+
+
+@contextmanager
+def read_all(refs: "list[Ref | str | Path]") -> Iterator[list[Path]]:
+    """Open several refs for reading at once; yields their local paths in order."""
+    with ExitStack() as stack:
+        yield [stack.enter_context(as_ref(r).read()) for r in refs]

@@ -1,20 +1,50 @@
-"""Filesystem layout. The data root is git-ignored and overridable via LANDCOVER_DATA."""
+"""Artifact layout. Every artifact is addressed by a ``Ref`` into the configured storage
+(``storage.yaml``, selected with ``--storage`` / ``LANDCOVER_STORAGE``); only raw band downloads
+and other caches are plain local paths, under the storage config's cache root."""
 from __future__ import annotations
 
 import os
+from functools import lru_cache
 from pathlib import Path
 
+from dotenv import find_dotenv, load_dotenv
 
-def data_dir() -> Path:
-    return Path(os.environ.get("LANDCOVER_DATA", "data"))
+from .storage import STORAGE_ENV, Ref, StorageConfig, load_storage
 
 
-def scene_table_path(tile: str, year: int) -> Path:
-    return data_dir() / "scenes" / f"{tile}_{year}.json"
+@lru_cache(maxsize=8)
+def _load(path: str, mtime_ns: int) -> StorageConfig:
+    return load_storage(path)
+
+
+def storage() -> StorageConfig:
+    """The active storage config (fails fast when none is configured)."""
+    path = os.environ.get(STORAGE_ENV)
+    if not path:
+        load_dotenv(find_dotenv(usecwd=True), override=False)
+        path = os.environ.get(STORAGE_ENV)
+    if not path:
+        return load_storage()  # raises StorageNotConfigured with the helpful message
+    p = Path(path).expanduser()
+    return _load(str(p), p.stat().st_mtime_ns if p.is_file() else 0)
+
+
+def artifact(kind: str, key: str = "") -> Ref:
+    return storage().ref(kind, key)
+
+
+def local_dir(kind: str) -> Path | None:
+    """The folder of a kind on a local backend, or None when it lives elsewhere (S3)."""
+    return artifact(kind).local_path()
+
+
+def scene_table_path(tile: str, year: int) -> Ref:
+    return artifact("scenes", f"{tile}_{year}.json")
 
 
 def raw_dir() -> Path:
-    return data_dir() / "raw"
+    """Always-local cache area for raw CDSE band downloads."""
+    return storage().resolved_cache_root / "raw"
 
 
 def raw_path(product_id: str, band: str) -> Path:
@@ -25,51 +55,52 @@ Window = tuple[int, int, int, int]  # (col, row, width, height) in 10 m pixels o
 
 
 def composite_path(tile: str, year: int, month: int, window: Window | None = None,
-                   plain_name: bool = False) -> Path:
+                   plain_name: bool = False) -> Ref:
     """Full-tile composite, or (with ``window``) the cropped one under a distinct name
     (``_win...`` suffix, unless ``plain_name`` keeps the plain ``<tile>_YYYYMM.tif`` name)."""
     suffix = "" if window is None or plain_name else "_win{}_{}_{}x{}".format(*window)
-    return data_dir() / "composites" / tile / f"{tile}_{year}{month:02d}{suffix}.tif"
+    return artifact("composites", f"{tile}/{tile}_{year}{month:02d}{suffix}.tif")
 
 
 def composite_stats_path(tile: str, year: int, month: int, window: Window | None = None,
-                         plain_name: bool = False) -> Path:
+                         plain_name: bool = False) -> Ref:
     return composite_path(tile, year, month, window, plain_name).with_suffix(".stats.json")
 
 
-def jobs_dir() -> Path:
-    return data_dir() / "jobs"
+def jobs_dir() -> Ref:
+    return artifact("jobs")
 
 
-def labels_dir(tile: str) -> Path:
-    return data_dir() / "labels" / tile
+def labels_dir(tile: str) -> Ref:
+    return artifact("labels", tile)
 
 
-def label_path(tile: str, year: int) -> Path:
+def label_path(tile: str, year: int) -> Ref:
     return labels_dir(tile) / f"{tile}_{year}_label.tif"
 
 
-def label_codes_path(tile: str, year: int) -> Path:
+def label_codes_path(tile: str, year: int) -> Ref:
     return labels_dir(tile) / f"{tile}_{year}_codes.tif"
 
 
-def hand_label_path(tile: str, year: int) -> Path:
+def hand_label_path(tile: str, year: int) -> Ref:
     return labels_dir(tile) / f"{tile}_{year}_hand.tif"
 
 
-def samples_dir() -> Path:
-    return data_dir() / "samples"
+def samples_dir() -> Ref:
+    return artifact("samples")
 
 
-def sample_part_path(tile: str, year: int, key: str) -> Path:
-    return samples_dir() / "parts" / f"{tile}_{year}_{key}.parquet"
+def sample_part_path(tile: str, year: int, key: str) -> Ref:
+    return samples_dir() / f"parts/{tile}_{year}_{key}.parquet"
 
 
-def sample_table_path(year: int, key: str) -> Path:
+def sample_table_path(year: int, key: str) -> Ref:
     return samples_dir() / f"samples_{year}_{key}.parquet"
 
 
 def runs_dir() -> Path:
+    # Moves to the run registry (Ref) in the train/predict issue; still a local path until then.
     return Path(os.environ.get("LANDCOVER_RUNS", "runs"))
 
 

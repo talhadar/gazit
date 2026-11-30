@@ -30,7 +30,9 @@ class PickerError(Exception):
 
 
 def data_root() -> Path:
-    return Path(os.environ.get("LANDCOVER_DATA", "data"))
+    from landcover.paths import local_dir
+    jobs = local_dir("jobs")
+    return jobs.parent if jobs is not None else Path(".")
 
 
 def roots() -> dict[str, Path]:

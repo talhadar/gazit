@@ -1,12 +1,13 @@
 """Shared fixtures."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 import yaml
 
-from landcover.storage import KINDS, STORAGE_ENV
+from landcover.storage import KINDS, STORAGE_ENV, Ref
 
 
 def write_local_storage_yaml(root: Path, **extra) -> Path:
@@ -19,9 +20,27 @@ def write_local_storage_yaml(root: Path, **extra) -> Path:
     return path
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def storage_yaml(tmp_path, monkeypatch) -> Path:
     """A temp all-local storage.yaml, selected via LANDCOVER_STORAGE."""
     path = write_local_storage_yaml(tmp_path / "storage_cfg")
     monkeypatch.setenv(STORAGE_ENV, str(path))
     return path
+
+
+@contextmanager
+def writing(target):
+    """A local path to write ``target`` (a Ref or a Path) through; published on clean exit."""
+    if isinstance(target, Ref):
+        with target.write() as p:
+            yield p
+    else:
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+        yield Path(target)
+
+
+def local(ref) -> Path:
+    """The real file behind a ref on the all-local test storage."""
+    p = ref.backend.local_path(ref._full)
+    assert p is not None, f"{ref} is not on local storage"
+    return p

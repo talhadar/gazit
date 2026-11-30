@@ -65,8 +65,6 @@ def test_config_sections_and_fingerprints():
 
 @pytest.fixture
 def tile(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path / "data"))
-    monkeypatch.setenv("LANDCOVER_V2_SAMPLES", str(tmp_path / "samples"))
     t, y = "36RUV", 2021
     grid = Grid(from_origin(500000, 3500000, 10, 10), CRS.from_epsg(32636), (H, W))
     label = np.full((H, W), UNLABELLED, np.uint8)
@@ -88,16 +86,15 @@ def tile(tmp_path, monkeypatch):
     img[3, :5, :] = 1000                             # rows 0-4: ndvi 0, ndbi 0 -> bare-soil-like
     img[3, :5, :] = 1000
     for m in range(1, 13):
-        p = composite_path(t, y, m)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with rasterio.open(p, "w", driver="GTiff", height=H, width=W, count=7, dtype="int16",
+        with composite_path(t, y, m).write() as p, rasterio.open(p, "w", driver="GTiff", height=H, width=W, count=7, dtype="int16",
                            crs="EPSG:32636", transform=grid.transform) as d:
             d.write(img)
     return t, y
 
 
-def read(path):
-    return {k: np.asarray(v) for k, v in pq.read_table(path).to_pydict().items()}
+def read(ref):
+    with ref.read() as path:
+        return {k: np.asarray(v) for k, v in pq.read_table(path).to_pydict().items()}
 
 
 def test_sample_tile_eligibility_and_bare_soil(tile):
@@ -118,15 +115,15 @@ def test_sample_tile_eligibility_and_bare_soil(tile):
 def test_sample_tile_idempotent_and_bare_filter_off(tile):
     t, y = tile
     out = sample_tile(t, y, BCFG, CFG)
-    m = out.stat().st_mtime_ns
-    assert sample_tile(t, y, BCFG, CFG) == out and out.stat().st_mtime_ns == m
+    m = out.stat().etag
+    assert sample_tile(t, y, BCFG, CFG) == out and out.stat().etag == m
     off = BuiltupConfig.model_validate({**BCFG.model_dump(), "bare_soil": {"enabled": False}})
     out2 = sample_tile(t, y, off, CFG)
     assert out2 != out
     d = read(out2)
     assert (d["row"][d["label"] == 1] < 5).any()                       # not filtered now
     table = build_sample_table([t], y, BCFG, CFG)
-    assert pq.read_table(table).num_rows == pq.read_table(out).num_rows
+    assert len(read(table)['row']) == len(read(out)['row'])
 
 
 def test_sample_tile_errors(tile):
@@ -134,6 +131,6 @@ def test_sample_tile_errors(tile):
     stale = BuiltupConfig.model_validate({**BCFG.model_dump(), "roads": {"buffer_m": {"primary": 99}}})
     with pytest.raises(ValueError, match="different settings"):
         sample_tile(t, y, stale, CFG)
-    builtup_label_path(t, y).unlink()
+    builtup_label_path(t, y).delete()
     with pytest.raises(FileNotFoundError, match="builtup-labels"):
         sample_tile(t, y, BCFG, CFG)

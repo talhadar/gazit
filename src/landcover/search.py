@@ -1,15 +1,14 @@
 """CDSE STAC catalogue search -> normalized per tile-year scene table."""
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import asdict, dataclass
-from pathlib import Path
 from typing import Any, Callable, Iterator
 
 import requests
 
 from .paths import scene_table_path
+from .storage import Ref
 
 log = logging.getLogger("landcover.search")
 
@@ -85,15 +84,12 @@ def search_scenes(tile: str, year: int, session: requests.Session | None = None,
     return sort_scenes(list(unique.values()))
 
 
-def save_scene_table(scenes: list[Scene], path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps([asdict(s) for s in scenes], indent=1))
-    tmp.replace(path)
+def save_scene_table(scenes: list[Scene], ref: Ref) -> None:
+    ref.write_json([asdict(s) for s in scenes], indent=1)
 
 
-def load_scene_table(path: Path) -> list[Scene]:
-    return [Scene(**row) for row in json.loads(path.read_text())]
+def load_scene_table(ref: Ref) -> list[Scene]:
+    return [Scene(**row) for row in ref.read_json()]
 
 
 def get_scene_table(tile: str, year: int, force: bool = False,

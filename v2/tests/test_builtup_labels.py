@@ -1,4 +1,5 @@
 import numpy as np
+from tests.conftest import local
 import pytest
 import shapely
 from shapely.geometry import LineString, box
@@ -84,12 +85,11 @@ def test_project_roundtrip():
 @pytest.fixture
 def fake_overture(tmp_path, monkeypatch):
     """Cached synthetic Overture layers in lon/lat around (33, 31) so no network is touched."""
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path))
     import pyarrow as pa, pyarrow.parquet as pq
     ll = lambda geom: project([geom], "EPSG:32636", "EPSG:4326")[0]
     def put(layer, geoms, **cols):
-        p = overture.layer_path("R1", "36RUV", layer); p.parent.mkdir(parents=True, exist_ok=True)
-        pq.write_table(pa.table({"geom": [shapely.to_wkb(x) for x in geoms], **cols}), p)
+        with overture.layer_path("R1", "36RUV", layer).write() as p:
+            pq.write_table(pa.table({"geom": [shapely.to_wkb(x) for x in geoms], **cols}), p)
     return put, ll
 
 
@@ -103,24 +103,24 @@ def test_build_idempotent_and_rebuild_on_change(fake_overture, caplog):
     cfg = BuiltupConfig.model_validate(CFG)
     frac_p, lab_p = build_builtup_labels("36RUV", 2021, cfg, grid=gr)
     import rasterio
-    with rasterio.open(lab_p) as ds:
+    with rasterio.open(local(lab_p)) as ds:
         lab, infra = ds.read(1), ds.read(2)
         assert ds.tags()["overture_release"] == "R1"
-    with rasterio.open(frac_p) as ds:
+    with rasterio.open(local(frac_p)) as ds:
         frac = ds.read(1)
     assert (lab[:10, :10] == BUILDING).all() and frac[:10, :10].min() > 0.99
     assert (lab[14:16, :] == OTHER).all() and (lab[14:16, :] == OTHER).all()   # road row
     assert (lab[0:5, 15:] == OTHER).all()                                       # industrial
     assert lab[18, 18] == UNLABELLED and infra[18, 18] == 0
     # unchanged re-run is a no-op
-    mtime = lab_p.stat().st_mtime_ns
+    mtime = lab_p.stat().etag
     build_builtup_labels("36RUV", 2021, cfg, grid=gr)
-    assert lab_p.stat().st_mtime_ns == mtime
+    assert lab_p.stat().etag == mtime
     # changing a buffer width rebuilds (fingerprint differs); cached Overture data are reused (no network)
     cfg2 = BuiltupConfig.model_validate({**CFG, "roads": {**CFG["roads"], "buffer_m": {"primary": 40}}})
     assert cfg2.label_fingerprint() != cfg.label_fingerprint()
     build_builtup_labels("36RUV", 2021, cfg2, grid=gr)
-    assert lab_p.stat().st_mtime_ns != mtime
+    assert lab_p.stat().etag != mtime
 
 
 def test_release_is_in_fingerprint():
@@ -139,7 +139,6 @@ def test_no_buildings_is_a_clear_error(fake_overture):
 
 
 def test_unreachable_overture_is_a_clear_error(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path))
     monkeypatch.setattr(overture, "_connect", lambda: (_ for _ in ()).throw(overture.OvertureError("offline")))
     with pytest.raises(overture.OvertureError, match="offline"):
         overture.fetch_tile("R1", "36RUV", (0, 0, 1, 1))

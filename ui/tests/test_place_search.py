@@ -12,12 +12,18 @@ from fastapi.testclient import TestClient  # noqa: E402
 from landcover_ui import app as app_mod  # noqa: E402
 from landcover_ui import places  # noqa: E402
 
+from landcover.paths import storage  # noqa: E402
+
+
+def places_dir():
+    return storage().resolved_cache_root / "places"
+
+
 GEOCODER = "https://geocoder.test"
 
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path))
     monkeypatch.setenv("LANDCOVER_GEOCODER_URL", GEOCODER + "/")
     monkeypatch.setattr(places, "MIN_INTERVAL_S", 0.0)
     monkeypatch.setattr(places, "_search_cache", {})
@@ -210,7 +216,7 @@ def test_boundary_miss_fetches_once_and_writes_cache_then_hit_is_offline(client,
     responses.get(GEOCODER + "/lookup", json=LOOKUP)
     first = client.get("/api/places/boundary/R1").json()
     assert len(responses.calls) == 1
-    assert (tmp_path / "places" / "R1.geojson").is_file()
+    assert (places_dir() / "R1.geojson").is_file()
     assert client.get("/api/places/boundary/R1").json() == first
     assert len(responses.calls) == 1
 
@@ -219,19 +225,9 @@ def test_boundary_miss_fetches_once_and_writes_cache_then_hit_is_offline(client,
 def test_deleting_the_cache_file_forces_a_refetch(client, tmp_path):
     responses.get(GEOCODER + "/lookup", json=LOOKUP)
     client.get("/api/places/boundary/R1")
-    (tmp_path / "places" / "R1.geojson").unlink()
+    (places_dir() / "R1.geojson").unlink()
     client.get("/api/places/boundary/R1")
     assert len(responses.calls) == 2
-
-
-@responses.activate
-def test_places_cache_env_moves_the_cache(client, tmp_path, monkeypatch):
-    elsewhere = tmp_path / "elsewhere"
-    monkeypatch.setenv("LANDCOVER_PLACES_CACHE", str(elsewhere))
-    responses.get(GEOCODER + "/lookup", json=LOOKUP)
-    client.get("/api/places/boundary/W5")
-    assert (elsewhere / "W5.geojson").is_file()
-    assert not (tmp_path / "places").exists()
 
 
 @responses.activate

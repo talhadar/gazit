@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from tests.conftest import writing
 import rasterio
 from rasterio.transform import from_origin
 
@@ -18,16 +19,14 @@ GROUPS = list(CFG.features.groups)
 
 
 def _write(m, stack):
-    p = composite_path(TILE, YEAR, m)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with rasterio.open(p, "w", driver="GTiff", dtype="int16", count=7, height=H, width=H,
-                       crs="EPSG:32636", transform=from_origin(500000, 3500000, 10, 10)) as d:
+    with writing(composite_path(TILE, YEAR, m)) as p, \
+            rasterio.open(p, "w", driver="GTiff", dtype="int16", count=7, height=H, width=H,
+                          crs="EPSG:32636", transform=from_origin(500000, 3500000, 10, 10)) as d:
         d.write(stack)
 
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path))
     rng = np.random.default_rng(1)
     stacks = rng.integers(100, 3000, (12, 7, H, H)).astype(np.int16)
     stacks[:, 6] = 0
@@ -78,7 +77,7 @@ def test_feature_mismatch_aborts_before_processing(setup):
 
 def test_missing_composites(setup, tmp_path):
     run, *_ = setup
-    composite_path(TILE, YEAR, 5).unlink()
+    composite_path(TILE, YEAR, 5).delete()
     with pytest.raises(FileNotFoundError, match="composites"):
         P.predict_tile(TILE, YEAR, CFG, run)
 

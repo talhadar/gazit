@@ -3,6 +3,7 @@ from pathlib import Path
 import numpy as np
 import pyarrow.parquet as pq
 import pytest
+from tests.conftest import local, writing
 import rasterio
 from rasterio.transform import from_origin
 
@@ -17,16 +18,15 @@ T = from_origin(500000, 3500000, 10, 10)
 
 
 def _tif(path, arr, dtype, nodata=None):
-    path.parent.mkdir(parents=True, exist_ok=True)
     arr = arr if arr.ndim == 3 else arr[None]
-    with rasterio.open(path, "w", driver="GTiff", dtype=dtype, count=arr.shape[0], height=arr.shape[1],
-                       width=arr.shape[2], crs="EPSG:32636", transform=T, nodata=nodata) as d:
+    with writing(path) as p, rasterio.open(p, "w", driver="GTiff", dtype=dtype, count=arr.shape[0],
+                                            height=arr.shape[1], width=arr.shape[2], crs="EPSG:32636",
+                                            transform=T, nodata=nodata) as d:
         d.write(arr)
 
 
 @pytest.fixture
 def data(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path))
     rng = np.random.default_rng(0)
     quality = np.zeros((H, H), np.int16)
     quality[:, :5] = 2  # left strip: no valid month at all
@@ -46,7 +46,7 @@ def data(tmp_path, monkeypatch):
 
 def test_sample_part_contents(data):
     cfg = CFG.model_copy(update={"sampling": CFG.sampling.model_copy(update={"per_class_per_tile": 50})})
-    t = pq.read_table(S.sample_tile(TILE, YEAR, cfg))
+    t = pq.read_table(local(S.sample_tile(TILE, YEAR, cfg)))
     d = t.to_pydict()
     assert t.num_rows == 50 * 3  # classes 0,1,3 capped at 50 each; class 2 has no pixels
     assert set(d["label"]) == {0, 1, 3}
@@ -71,9 +71,9 @@ def test_same_seed_reproduces_and_seed_changes(data):
 def test_features_match_direct_computation(data):
     from landcover.features import compute_features
     cfg = CFG.model_copy(update={"sampling": CFG.sampling.model_copy(update={"per_class_per_tile": 5})})
-    d = pq.read_table(S.sample_tile(TILE, YEAR, cfg)).to_pydict()
+    d = pq.read_table(local(S.sample_tile(TILE, YEAR, cfg))).to_pydict()
     r, c = d["row"][0], d["col"][0]
-    stack = np.stack([rasterio.open(composite_path(TILE, YEAR, m)).read() for m in range(1, 13)])
+    stack = np.stack([rasterio.open(local(composite_path(TILE, YEAR, m))).read() for m in range(1, 13)])
     names, f = compute_features(stack, cfg.features.groups)
     for i, n in enumerate(names[:10]):
         assert d[n][0] == pytest.approx(float(f[r, c, i]), rel=1e-5, nan_ok=True)
@@ -82,7 +82,7 @@ def test_features_match_direct_computation(data):
 def test_merge_idempotent(data):
     cfg = CFG.model_copy(update={"sampling": CFG.sampling.model_copy(update={"per_class_per_tile": 10})})
     out = S.build_sample_table([TILE], YEAR, cfg)
-    assert pq.read_table(out).num_rows == 30
+    assert pq.read_table(local(out)).num_rows == 30
     assert S.build_sample_table([TILE], YEAR, cfg) == out
 
 

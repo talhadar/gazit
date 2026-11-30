@@ -62,28 +62,28 @@ class Fake:
 
 
 def test_build_labels_writes_aligned_rasters_and_is_idempotent(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path))
     grid = Grid(from_origin(0, 4, 1, 1), CRS.from_epsg(32636), (4, 4))
     wc = np.full((4, 4), 80, np.uint8); wc[0] = 40
     es = np.full((4, 4), 1, np.uint8); es[0] = 5; es[1, 0] = 5
     srcs = [Fake("worldcover", wc), Fake("esri", es)]
     out = build_labels("36RUV", 2021, CFG, srcs, grid)
-    with rasterio.open(out) as d:
+    with rasterio.open(local(out)) as d:
         lab = d.read(1)
         assert d.transform == grid.transform and d.nodata == ND
     assert (lab[0] == 1).all() and lab[1, 0] == ND and lab[1, 1] == 0
-    codes = out.with_name("36RUV_2021_codes.tif")
-    with rasterio.open(codes) as d:
+    codes = out.sibling("36RUV_2021_codes.tif")
+    with rasterio.open(local(codes)) as d:
         assert d.count == 2 and d.read(1)[0, 0] == 40 and d.read(2)[1, 0] == 5
-    mtime = out.stat().st_mtime
+    mtime = out.stat().etag
     build_labels("36RUV", 2021, CFG, srcs, grid)
-    assert out.stat().st_mtime == mtime
+    assert out.stat().etag == mtime
 
 
 # ---- Phase 13: hand labels and agricultural-context trees ----
 import json
 
 import pytest
+from tests.conftest import local
 
 from landcover.labels import (apply_hand_labels, exclude_context_trees, load_hand_polygons,
                               rasterize_hand_labels)
@@ -142,7 +142,6 @@ def test_rasterize_hand_labels_in_tile_crs():
 
 
 def test_build_labels_with_hand_labels_and_rebuild_on_change(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path / "d"))
     grid = Grid(from_origin(0, 4, 1, 1), CRS.from_epsg(32636), (4, 4))
     wc = np.full((4, 4), 60, np.uint8); es = np.full((4, 4), 8, np.uint8)  # all "other"
     srcs = [Fake("worldcover", wc), Fake("esri", es)]
@@ -151,13 +150,13 @@ def test_build_labels_with_hand_labels_and_rebuild_on_change(tmp_path, monkeypat
     lon, lat = transform(grid.crs, "EPSG:4326", [0.1, 1.9], [3.9, 2.1])
     cfg = _cfg(tmp_path, [_poly(5, "orchard", lon[0], lat[1], lon[1], lat[0])])
     out = build_labels("36RUV", 2021, cfg, srcs, grid)
-    with rasterio.open(out) as d:
+    with rasterio.open(local(out)) as d:
         lab = d.read(1); fp = d.tags()["inputs_hash"]
-    with rasterio.open(out.with_name("36RUV_2021_hand.tif")) as d:
+    with rasterio.open(local(out.sibling("36RUV_2021_hand.tif"))) as d:
         hand = d.read(1)
     assert (lab[hand == 5] == 1).all() and (hand == 5).any() and (lab[hand == 0] == 3).all()
     # editing the hand file triggers a rebuild
     cfg.hand_labels.path.write_text(json.dumps({"type": "FeatureCollection", "features": []}))
     build_labels("36RUV", 2021, cfg, srcs, grid)
-    with rasterio.open(out) as d:
+    with rasterio.open(local(out)) as d:
         assert d.tags()["inputs_hash"] != fp and (d.read(1) == 3).all()

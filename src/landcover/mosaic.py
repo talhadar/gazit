@@ -28,6 +28,7 @@ from .aoi import GridTile, RESOLUTION_M, target_epsg
 from .composite_core import QUALITY_CLEAN, QUALITY_FALLBACK, QUALITY_NODATA
 from .composite_io import BAND_NAMES, _write_cog
 from .paths import composite_path, composite_stats_path
+from .storage import as_ref, read_all
 
 log = logging.getLogger("landcover.mosaic")
 
@@ -188,10 +189,10 @@ def quality_stats(quality: np.ndarray, inside: np.ndarray) -> dict:
 
 
 def _tile_scene_info(tile: str, year: int, month: int) -> dict:
-    p = composite_stats_path(tile, year, month)
+    p = as_ref(composite_stats_path(tile, year, month))
     if not p.exists():
         return {}
-    st = json.loads(p.read_text())
+    st = p.read_json()
     return {k: st[k] for k in ("scenes_available", "scenes_used", "used_products") if k in st}
 
 
@@ -207,7 +208,7 @@ def mosaic_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: int
     transform, height, width = target_grid(poly, buffer_px)
     present, missing = [], []
     for t in sorted(tiles, key=lambda t: t.name):
-        p = Path(composite_for(t.name, year, month))
+        p = as_ref(composite_for(t.name, year, month))
         (present if p.exists() else missing).append((t.name, p))
     if not present:
         raise MosaicError(f"no cached composite for {year}-{month:02d} in tiles "
@@ -215,7 +216,8 @@ def mosaic_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: int
     for name, _ in missing:
         log.warning("%s %d-%02d: composite not cached, skipped", name, year, month)
 
-    stack, won = merge_tiles(present, target, transform, height, width)
+    with read_all([r for _, r in present]) as local:
+        stack, won = merge_tiles([(n, p) for (n, _), p in zip(present, local)], target, transform, height, width)
     inside = polygon_mask(poly, transform, height, width)
     # With a buffer, the margin around the polygon is real imagery; stats still count the polygon only.
     stats = quality_stats(stack[-1], inside)

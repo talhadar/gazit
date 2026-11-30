@@ -26,8 +26,10 @@ aws_access_key_id = ...
 aws_secret_access_key = ...
 ```
 
-**Locations:** data goes to `./data` (override: `LANDCOVER_DATA`), runs to `./runs`
-(override: `LANDCOVER_RUNS`). Both are git-ignored.
+**Locations:** artifacts (scenes, composites, labels, samples, ...) are stored where `storage.yaml`
+says (`--storage PATH` or `LANDCOVER_STORAGE`; commands fail fast when neither is set). Raw band
+downloads go to the always-local cache area. Runs still go to `./runs` (override: `LANDCOVER_RUNS`).
+`LANDCOVER_DATA` and `LANDCOVER_V2_SAMPLES` no longer exist.
 
 **Config:** `configs/v1.yaml` defines everything (tiles, year, classes, features, sampling,
 model). Pass it with `-c`. `--tiles` defaults to the 13 training tiles (the 3 held-out tiles

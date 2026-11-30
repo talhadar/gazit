@@ -12,7 +12,6 @@ from landcover_ui import app as app_mod  # noqa: E402
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path))   # empty data dir -> nothing cached
     return TestClient(app_mod.create_app())
 
 
@@ -115,9 +114,8 @@ def test_plan_sees_cached_composites(client, tmp_path):
     aoi = client.post("/api/aoi", json=RECT).json()["aoi"]
     first = client.post("/api/plan", json={"aoi": aoi, "date_from": "2020-03", "date_to": "2020-03"}).json()
     tile = first["tiles"]["selected"][0]["tile"]
-    f = tmp_path / "composites" / tile / f"{tile}_202003.tif"
-    f.parent.mkdir(parents=True)
-    f.write_bytes(b"x")
+    from landcover.paths import composite_path
+    composite_path(tile, 2020, 3).write_text("x")
     again = client.post("/api/plan", json={"aoi": aoi, "date_from": "2020-03", "date_to": "2020-03"}).json()
     assert again["summary"]["cached"] == 1
 

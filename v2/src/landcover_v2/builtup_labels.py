@@ -128,6 +128,7 @@ def build_builtup_labels(tile: str, year: int, cfg: BuiltupConfig, grid: Grid | 
     infra = infrastructure_mask(roads, land, grid)
     label = three_state(fraction, infra, cfg.labels)
 
+    # the label raster is the "done" marker (it carries the fingerprint): written last
     _write(frac_p, fraction, grid, None, ["building_fraction"], dtype="float32")
     _write(lab_p, np.stack([label, infra.astype(np.uint8)]), grid, None,
            ["label", "infrastructure"], tags={"inputs_hash": fp, "overture_release": cfg.overture.release})
@@ -150,12 +151,12 @@ def preview_png(tile: str, year: int, month: int, out, window: tuple[int, int, i
     from landcover.paths import composite_path
 
     win = Window(*window) if window else None
-    with rasterio.open(composite_path(tile, year, month)) as ds:
+    with composite_path(tile, year, month).read() as cpl, rasterio.open(cpl) as ds:
         rgb = ds.read([3, 2, 1], window=win).astype(np.float32)
     rgb = np.clip(np.moveaxis(rgb, 0, -1) / 3000, 0, 1) ** 0.8
-    with rasterio.open(builtup_fraction_path(tile, year)) as ds:
+    with builtup_fraction_path(tile, year).read() as fpl, rasterio.open(fpl) as ds:
         frac = ds.read(1, window=win)
-    with rasterio.open(builtup_label_path(tile, year)) as ds:
+    with builtup_label_path(tile, year).read() as lpl, rasterio.open(lpl) as ds:
         lab = ds.read(1, window=win)
     shown = np.select([lab == BUILDING, lab == OTHER], [2, 1], 0)  # 0 unlabelled, 1 other, 2 building
     fig, ax = plt.subplots(1, 3, figsize=(18, 6.5), sharex=True, sharey=True)

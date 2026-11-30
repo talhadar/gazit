@@ -115,7 +115,6 @@ def test_legacy_job_without_output_dir_uses_its_own_folder(store):
 # ---------------------------------------------------------------- routes read the results folder
 @pytest.fixture
 def api(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path / "data"))
     svc = app_mod.Services(executor=lambda *a: 0, checker=lambda p: {"ok": True, "message": "ok"})
     with TestClient(app_mod.create_app(svc)) as c:
         c.svc, c.tmp = svc, tmp_path

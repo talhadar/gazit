@@ -59,13 +59,10 @@ class FakeSteps:
             fh.write(b"fake step\n")
         args = argv[3:]
         if args[0] == "composite":
-            from pathlib import Path
-            import os
+            from landcover.paths import composite_path
             opt = {a: args[i + 1] for i, a in enumerate(args) if a.startswith("--") and i + 1 < len(args)}
             tile = opt["--tiles"]
-            f = Path(os.environ["LANDCOVER_DATA"]) / "composites" / tile / f"{tile}_{opt['--year']}{int(opt['--months']):02d}.tif"
-            f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_bytes(b"x")
+            composite_path(tile, int(opt["--year"]), int(opt["--months"])).write_text("x")
         if args[0] == "mosaic":
             opt = {a: args[i + 1] for i, a in enumerate(args) if a.startswith("--") and i + 1 < len(args)}
             from pathlib import Path
@@ -80,7 +77,6 @@ class FakeSteps:
 
 @pytest.fixture()
 def api(tmp_path, monkeypatch, runs, creds_file):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path / "data"))
     steps = FakeSteps()
     state = {"ok": True, "message": "OK: fake"}
     svc = app_mod.Services(executor=steps, checker=lambda p: dict(state))
@@ -234,7 +230,6 @@ def test_cancel_and_resume_from_api(api, monkeypatch):
 
 
 def test_jobs_survive_a_restart_and_show_interrupted(tmp_path, monkeypatch, runs, creds_file):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path / "data"))
     steps = FakeSteps()
     first = app_mod.Services(executor=steps, checker=lambda p: {"ok": True, "message": "OK"})
     with TestClient(app_mod.create_app(first)) as c:

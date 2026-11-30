@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from tests.conftest import local
 import rasterio
 from rasterio.transform import from_origin
 
@@ -41,7 +42,6 @@ def make_scene(root, pid, day, scl_val, dn, baseline="05.00"):
 
 @pytest.fixture
 def data(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path / "data"))
     return tmp_path
 
 
@@ -58,7 +58,7 @@ def test_build_month_cog_and_lazy_download(data):
     # B adds no pixels: its reflectance bands must never be fetched
     assert ("A", "B02") in f.calls and ("B", "SCL") in f.calls
     assert not any(p == "B" and b != "SCL" for p, b in f.calls)
-    with rasterio.open(out) as ds:
+    with rasterio.open(local(out)) as ds:
         assert ds.count == 7 and ds.dtypes[0] == "int16" and ds.shape == (2 * H20, 2 * H20)
         assert ds.transform.a == 10 and list(ds.descriptions) == BAND_NAMES
         assert ds.compression.name == "deflate"
@@ -72,7 +72,7 @@ def test_build_month_cog_and_lazy_download(data):
 def test_old_baseline_no_offset(data):
     src = data / "src"
     out = build_month("36RUV", 2021, 3, [make_scene(src, "A", 3, 4, 3000, "03.00")], DirFetcher(src), CFG)
-    with rasterio.open(out) as ds:
+    with rasterio.open(local(out)) as ds:
         assert (ds.read(1) == 3000).all()
 
 
@@ -89,7 +89,7 @@ def test_cloud_filled_from_second_scene(data):
     src = data / "src"
     scenes = [make_scene(src, "A", 3, 9, 3000), make_scene(src, "B", 8, 4, 5000)]
     out = build_month("36RUV", 2021, 3, scenes, DirFetcher(src), CFG)
-    with rasterio.open(out) as ds:
+    with rasterio.open(local(out)) as ds:
         a = ds.read()
     assert (a[0] == 4000).all() and (a[5] == 8).all()
 
@@ -163,7 +163,7 @@ def test_window_crops_output_only(data):
     assert out == composite_path("36RUV", 2021, 3, (2, 1, 3, 4)) and out != composite_path("36RUV", 2021, 3)
     assert not composite_path("36RUV", 2021, 3).exists()   # full composite not written
     assert ("A", "B02") in f.calls                          # whole scene was still read
-    with rasterio.open(out) as ds:
+    with rasterio.open(local(out)) as ds:
         assert ds.shape == (4, 3) and ds.transform.c == 500000 + 2 * 10 and ds.transform.f == 3500000 - 1 * 10
     assert '"pct_clean": 100.0' in out.with_suffix(".stats.json").read_text()
 
@@ -181,7 +181,7 @@ def test_crop_existing_composite(data):
     full = build_month("36RUV", 2021, 3, [make_scene(src, "A", 3, 4, 3000)], DirFetcher(src), CFG)
     out = crop_composite(full, (2, 1, 100, 4))   # clipped to the 8-px-wide tile
     assert out.name == "36RUV_202103_win2_1_6x4.tif"
-    with rasterio.open(out) as ds, rasterio.open(full) as f:
+    with rasterio.open(local(out)) as ds, rasterio.open(local(full)) as f:
         assert ds.shape == (4, 6) and list(ds.descriptions) == BAND_NAMES
         assert (ds.read() == f.read(window=((1, 5), (2, 8)))).all()
         assert ds.transform.c == f.transform.c + 20 and ds.transform.f == f.transform.f - 10
@@ -285,7 +285,7 @@ def test_streaming_matches_composite_values(data):
     src = data / "src"
     scenes = [make_scene(src, "A", 3, 9, 3000), make_scene(src, "B", 8, 4, 5000)]
     out = build_month("36RUV", 2021, 3, scenes, CachingFetcher(src), CFG)
-    with rasterio.open(out) as ds:
+    with rasterio.open(local(out)) as ds:
         a = ds.read()
     assert (a[0] == 4000).all() and (a[5] == 8).all() and (a[6] == 0).all()
 
@@ -332,3 +332,21 @@ def test_log_line_shows_skipped_and_mb(data, caplog):
         build_month("36RUV", 2021, 3, scenes, DirFetcher(src, sizes={"SCL": 1_000_000}), CFG)
     line = next(r.getMessage() for r in caplog.records if "scenes used" in r.getMessage())
     assert "1 skipped" in line and "2 MB downloaded" in line
+
+
+def test_interrupted_composite_leaves_no_output_and_resumes(data, monkeypatch):
+    import landcover.composite_io as cio
+    from landcover.paths import composite_path, composite_stats_path
+    src = data / "src"
+    scenes = [make_scene(src, "A", 3, 4, 3000)]
+    real = cio._write_cog
+
+    def crash(*a, **k):
+        raise OSError("disk gone")
+    monkeypatch.setattr(cio, "_write_cog", crash)
+    with pytest.raises(OSError):
+        build_month("36RUV", 2021, 3, scenes, DirFetcher(src), CFG)
+    assert not composite_path("36RUV", 2021, 3).exists()   # no partial composite is ever visible
+    monkeypatch.setattr(cio, "_write_cog", real)
+    out = build_month("36RUV", 2021, 3, scenes, DirFetcher(src), CFG)
+    assert out.exists() and composite_stats_path("36RUV", 2021, 3).exists()

@@ -56,7 +56,6 @@ def write_image(path):
 
 @pytest.fixture()
 def job(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path / "data"))
     svc = app_mod.Services(executor=lambda *a: 0, checker=lambda p: {"ok": True, "message": "ok"})
     with TestClient(app_mod.create_app(svc)) as c:
         s = svc.get()

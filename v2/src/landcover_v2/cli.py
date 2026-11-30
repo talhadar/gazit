@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -15,6 +16,7 @@ log = logging.getLogger("landcover_v2")
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="landcover_v2", description=__doc__)
+    p.add_argument("--storage", type=Path, help="storage.yaml (default: $LANDCOVER_STORAGE)")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
     for name, help_ in {"sample": "Sample pixels from every monthly composite of the training tiles",
                         "train": "Train the single-image classifier",
@@ -76,6 +78,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(args.verbose)
+    if args.storage:
+        os.environ["LANDCOVER_STORAGE"] = str(args.storage)
+    try:
+        from landcover.paths import storage
+        from landcover.storage import StorageNotConfigured
+        storage()
+    except StorageNotConfigured as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     try:
         cfg = load_config(args.config)
     except Exception as e:

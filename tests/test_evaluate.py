@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from tests.conftest import writing
 
 from landcover.config import load_config
 from landcover.evaluate import (aggregate, area_weighted_metrics, compare_maps, confusion,
@@ -86,7 +87,6 @@ def test_evaluate_end_to_end(tmp_path, monkeypatch):
     import rasterio
     from rasterio.transform import from_origin
     import landcover.evaluate as ev
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path / "data"))
     monkeypatch.setattr(ev, "build_labels", lambda *a, **k: None)
     run = tmp_path / "run"
     tf = from_origin(30.0, 31.0, 0.001, 0.001)
@@ -102,8 +102,7 @@ def test_evaluate_end_to_end(tmp_path, monkeypatch):
     wc, es = np.full((10, 10), 80, np.uint8), np.full((10, 10), 1, np.uint8)  # all water
     wc[:, 5:], es[:, 5:] = 40, 5  # right half agricultural
     cp = label_codes_path("36RUV", 2021)
-    cp.parent.mkdir(parents=True)
-    with rasterio.open(cp, "w", dtype="uint8", count=2, **kw) as d:
+    with writing(cp) as cpl, rasterio.open(cpl, "w", dtype="uint8", count=2, **kw) as d:
         d.write(wc, 1)
         d.write(es, 2)
     ts = tmp_path / "t.geojson"

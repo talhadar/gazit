@@ -12,7 +12,8 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import shapely
 
-from landcover.paths import data_dir
+from landcover.paths import artifact
+from landcover.storage import Ref
 
 log = logging.getLogger("landcover_v2.overture")
 
@@ -27,12 +28,8 @@ class OvertureError(RuntimeError):
     pass
 
 
-def cache_dir(release: str, tile: str) -> Path:
-    return data_dir() / "overture" / release / tile
-
-
-def layer_path(release: str, tile: str, layer: str) -> Path:
-    return cache_dir(release, tile) / f"{layer}.parquet"
+def layer_path(release: str, tile: str, layer: str) -> Ref:
+    return artifact("overture", f"{release}/{tile}/{layer}.parquet")
 
 
 def _connect():
@@ -45,7 +42,7 @@ def _connect():
     return con
 
 
-def fetch_layer(release: str, tile: str, layer: str, bbox: tuple[float, float, float, float], con=None) -> Path:
+def fetch_layer(release: str, tile: str, layer: str, bbox: tuple[float, float, float, float], con=None) -> Ref:
     """Download one layer for the lon/lat box ``(west, south, east, north)`` unless already cached."""
     out = layer_path(release, tile, layer)
     if out.exists():
@@ -53,26 +50,23 @@ def fetch_layer(release: str, tile: str, layer: str, bbox: tuple[float, float, f
         return out
     theme, typ, cols = LAYERS[layer]
     w, s, e, n = bbox
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(out.name + ".tmp")
     select = ", ".join(["ST_AsWKB(geometry) AS geom", *cols])
     src = f"read_parquet('{BUCKET}/{release}/theme={theme}/type={typ}/*', hive_partitioning=1)"
-    sql = (f"COPY (SELECT {select} FROM {src} WHERE bbox.xmin < {e} AND bbox.xmax > {w} "
-           f"AND bbox.ymin < {n} AND bbox.ymax > {s}) TO '{tmp}' (FORMAT parquet, COMPRESSION zstd)")
     log.info("%s %s: querying Overture %s", tile, layer, release)
     try:
-        (con or _connect()).execute(sql)
+        with out.write() as tmp:  # DuckDB writes a local temp file, published only when complete
+            sql = (f"COPY (SELECT {select} FROM {src} WHERE bbox.xmin < {e} AND bbox.xmax > {w} "
+                   f"AND bbox.ymin < {n} AND bbox.ymax > {s}) TO '{tmp}' (FORMAT parquet, COMPRESSION zstd)")
+            (con or _connect()).execute(sql)
     except OvertureError:
         raise
     except Exception as e:
-        tmp.unlink(missing_ok=True)
         raise OvertureError(f"{tile}: Overture {layer} query failed (network down, or release {release!r} "
                             f"does not exist?): {e}") from e
-    tmp.replace(out)
     return out
 
 
-def fetch_tile(release: str, tile: str, bbox: tuple[float, float, float, float]) -> dict[str, Path]:
+def fetch_tile(release: str, tile: str, bbox: tuple[float, float, float, float]) -> dict[str, Ref]:
     """All layers for a tile (cached). Raises OvertureError when unreachable or the tile has no buildings."""
     paths = {}
     con = None
@@ -80,14 +74,17 @@ def fetch_tile(release: str, tile: str, bbox: tuple[float, float, float, float])
         if not layer_path(release, tile, layer).exists() and con is None:
             con = _connect()
         paths[layer] = fetch_layer(release, tile, layer, bbox, con)
-    if pq.ParquetFile(paths["buildings"]).metadata.num_rows == 0:
+    with paths["buildings"].read() as b, open(b, "rb") as f:
+        n_buildings = pq.ParquetFile(f).metadata.num_rows
+    if n_buildings == 0:
         raise OvertureError(f"{tile}: Overture release {release} has no building footprints in this tile")
     return paths
 
 
-def read_layer(path: Path) -> tuple[list, dict[str, list]]:
+def read_layer(ref: Ref) -> tuple[list, dict[str, list]]:
     """(shapely geometries in lon/lat, {column: values}) of a cached layer."""
-    t = pq.read_table(path)
+    with ref.read() as path:
+        t = pq.read_table(path)
     geoms = shapely.from_wkb(t.column("geom").to_numpy(zero_copy_only=False))
     attrs = {c: t.column(c).to_pylist() for c in t.column_names if c != "geom"}
     return list(geoms), attrs

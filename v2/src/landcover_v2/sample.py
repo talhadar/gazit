@@ -18,6 +18,7 @@ from rasterio.windows import Window
 from landcover.config import Config
 from landcover.paths import composite_path, hand_label_path, label_codes_path, label_path
 from landcover.sample import draw_samples, sample_key
+from landcover.storage import Ref, read_all
 
 from .features import QUALITY_NODATA, compute_patches, required_halo, single_image_names, temporal_features
 from .paths import sample_part_path, sample_table_path
@@ -77,26 +78,31 @@ def temporal_at_pixels(paths: dict[int, Path], rows: np.ndarray, cols: np.ndarra
     return names, out
 
 
-def sample_tile(tile: str, year: int, cfg: Config) -> Path:
+def sample_tile(tile: str, year: int, cfg: Config) -> Ref:
     key = sample_key(cfg)
     out = sample_part_path(tile, year, key)
     if out.exists():
         log.info("%s: sample part exists, skipping", tile)
         return out
-    paths = {m: composite_path(tile, year, m) for m in MONTHS}
-    missing = [p.name for p in paths.values() if not p.exists()]
+    refs = {m: composite_path(tile, year, m) for m in MONTHS}
+    missing = [p.name for p in refs.values() if not p.exists()]
     if missing:
         raise FileNotFoundError(f"{tile}: missing composites {missing}; run `composite` first")
     for p in (label_path(tile, year), label_codes_path(tile, year)):
         if not p.exists():
             raise FileNotFoundError(f"{tile}: {p.name} missing; run `labels` first")
-    with rasterio.open(label_path(tile, year)) as ds:
+    with read_all(list(refs.values())) as local:
+        return _write_part(tile, year, cfg, out, dict(zip(refs, local)))
+
+
+def _write_part(tile: str, year: int, cfg: Config, out: Ref, paths: dict[int, Path]) -> Ref:
+    with label_path(tile, year).read() as lp, rasterio.open(lp) as ds:
         label = ds.read(1)
-    with rasterio.open(label_codes_path(tile, year)) as ds:
+    with label_codes_path(tile, year).read() as cp, rasterio.open(cp) as ds:
         codes_all = ds.read()
     hand_p = hand_label_path(tile, year)
     if hand_p.exists():
-        with rasterio.open(hand_p) as ds:
+        with hand_p.read() as hp, rasterio.open(hp) as ds:
             hand = ds.read(1)
     else:
         hand = np.zeros(label.shape, np.int32)
@@ -130,20 +136,18 @@ def sample_tile(tile: str, year: int, cfg: Config) -> Path:
              "label": pa.array(cat("label"), pa.uint8())}
     for i, nm in enumerate(names):
         table[nm] = pa.array(feats[:, i], pa.float32(), from_pandas=False)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(out.name + ".tmp")
-    pq.write_table(pa.table(table), tmp, compression="zstd")
-    tmp.replace(out)
+    with out.write() as tmp:
+        pq.write_table(pa.table(table), tmp, compression="zstd")
     log.info("%s: wrote %d samples", tile, n)
     return out
 
 
-def build_sample_table(tiles: list[str], year: int, cfg: Config) -> Path:
+def build_sample_table(tiles: list[str], year: int, cfg: Config) -> Ref:
     parts = [sample_tile(t, year, cfg) for t in tiles]
     out = sample_table_path(year, sample_key(cfg))
-    table = pa.concat_tables([pq.read_table(p) for p in parts])
-    tmp = out.with_name(out.name + ".tmp")
-    pq.write_table(table, tmp, compression="zstd")
-    tmp.replace(out)
+    with read_all(parts) as local:
+        table = pa.concat_tables([pq.read_table(p) for p in local])
+    with out.write() as tmp:
+        pq.write_table(table, tmp, compression="zstd")
     log.info("sample table: %s (%d rows, %d tiles)", out, table.num_rows, len(tiles))
     return out

@@ -18,6 +18,7 @@ import pyarrow.parquet as pq
 from .backends import get_backend
 from .config import Config
 from .features import feature_names
+from .storage import Ref, as_ref
 from .paths import runs_dir, sample_table_path
 from .sample import sample_key
 
@@ -149,11 +150,17 @@ def compare_runs(before: dict, after: dict) -> dict:
     return out
 
 
-def train_model(year: int, cfg: Config, samples: Path | None = None, baseline: Path | None = None) -> Path:
+def train_model(year: int, cfg: Config, samples: "Ref | Path | str | None" = None,
+                baseline: Path | None = None) -> Path:
+    ref = as_ref(samples) if samples else sample_table_path(year, sample_key(cfg))
+    if not ref.exists():
+        raise FileNotFoundError(f"{ref} missing; run `sample` first")
+    with ref.read() as local:
+        return _train_model(year, cfg, local, baseline)
+
+
+def _train_model(year: int, cfg: Config, samples: Path, baseline: Path | None) -> Path:
     backend = get_backend(cfg.model.backend)
-    samples = samples or sample_table_path(year, sample_key(cfg))
-    if not samples.exists():
-        raise FileNotFoundError(f"{samples} missing; run `sample` first")
     ds = load_dataset(samples, cfg)
     n_classes = max(cfg.classes.names) + 1
     present = set(np.unique(ds.y))

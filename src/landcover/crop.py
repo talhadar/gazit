@@ -9,8 +9,8 @@ the input image, clipped to its extent.
 from __future__ import annotations
 
 import argparse
-import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -21,6 +21,7 @@ from rasterio.windows import Window as RioWindow, transform as window_transform
 from .composite_core import QUALITY_CLEAN, QUALITY_FALLBACK, QUALITY_NODATA
 from .composite_io import BAND_NAMES, _write_cog, clip_window
 from .paths import Window
+from .storage import STORAGE_ENV, Ref, as_ref
 
 log = logging.getLogger("landcover.crop")
 
@@ -29,12 +30,14 @@ def cropped_name(stem: str, window: Window) -> str:
     return "{}_win{}_{}_{}x{}.tif".format(stem, *window)
 
 
-def crop_composite(src: Path, window: Window, out_dir: Path | None = None, force: bool = False) -> Path:
-    """Crop one composite COG to ``window``; returns the output path (existing one is kept unless force)."""
-    src = Path(src)
-    with rasterio.open(src) as ds:
+def crop_composite(src: Ref | str | Path, window: Window, out_dir: Ref | str | Path | None = None,
+                   force: bool = False) -> Ref:
+    """Crop one composite COG to ``window``; returns the output ref (existing one is kept unless force)."""
+    src = as_ref(src)
+    with src.read() as src_path, rasterio.open(src_path) as ds:
         win = clip_window(window, (ds.height, ds.width))
-        out = (out_dir or src.parent) / cropped_name(src.stem, win)
+        stem = src.name[: len(src.name) - len(src.suffix)]
+        out = (as_ref(out_dir) if out_dir else src.parent) / cropped_name(stem, win)
         if out.exists() and not force:
             log.info("%s exists, skipping (use --force to overwrite)", out)
             return out
@@ -43,17 +46,17 @@ def crop_composite(src: Path, window: Window, out_dir: Path | None = None, force
         transform = window_transform(RioWindow(c, r, w, h), ds.transform)
         crs = ds.crs
         n_bands = ds.count
-    _write_cog(out, stack, transform, crs, names=BAND_NAMES if n_bands == len(BAND_NAMES) else None)
     stats = _stats(src, stack[-1])
-    out.with_suffix(".stats.json").write_text(json.dumps(stats, indent=1))
+    out.with_suffix(".stats.json").write_json(stats, indent=1)  # stats first, the tif is the done marker
+    _write_cog(out, stack, transform, crs, names=BAND_NAMES if n_bands == len(BAND_NAMES) else None)
     log.info("%s -> %s (%dx%d px)", src.name, out, w, h)
     return out
 
 
-def _stats(src: Path, quality: np.ndarray) -> dict:
+def _stats(src: Ref, quality: np.ndarray) -> dict:
     """Source scene counts (if its stats file exists) with percentages recomputed on the crop."""
     p = src.with_suffix(".stats.json")
-    st = json.loads(p.read_text()) if p.exists() else {}
+    st = p.read_json() if p.exists() else {}
     n = quality.size
     for key, code in (("pct_clean", QUALITY_CLEAN), ("pct_fallback", QUALITY_FALLBACK),
                       ("pct_nodata", QUALITY_NODATA)):
@@ -64,11 +67,15 @@ def _stats(src: Path, quality: np.ndarray) -> dict:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m landcover.crop", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--image", "-i", nargs="+", type=Path, required=True, help="composite .tif file(s)")
+    ap.add_argument("--storage", type=Path, help="storage.yaml (default: $LANDCOVER_STORAGE)")
+    ap.add_argument("--image", "-i", nargs="+", required=True,
+                    help="composite .tif file(s): local paths or s3:// URIs")
     ap.add_argument("--window", nargs=4, type=int, required=True, metavar=("COL", "ROW", "W", "H"))
-    ap.add_argument("--out-dir", type=Path, help="default: beside each input")
+    ap.add_argument("--out-dir", help="default: beside each input")
     ap.add_argument("--force", action="store_true", help="overwrite existing crops")
     args = ap.parse_args(argv)
+    if args.storage:
+        os.environ[STORAGE_ENV] = str(args.storage)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     failed = 0
     for img in args.image:

@@ -26,7 +26,6 @@ TRAIN, HOLD = ["36RUV", "36SXA", "36RYV"], CFG.tiles.holdout[0]
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_V2_SAMPLES", str(tmp_path / "samples"))
     monkeypatch.setenv("LANDCOVER_RUNS", str(tmp_path / "runs"))
     parent = tmp_path / "parent"
     parent.mkdir()
@@ -46,14 +45,15 @@ def env(tmp_path, monkeypatch):
     table = {"tile": pa.array(cols["tile"]), "label": pa.array(cols["label"], pa.uint8())}
     table.update({n: pa.array(X[:, i], pa.float32()) for i, n in enumerate(names)})
     path = builtup_sample_table_path(2021, sample_key(BCFG, CFG))
-    path.parent.mkdir(parents=True)
-    pq.write_table(pa.table(table), path)
+    with path.write() as p:
+        pq.write_table(pa.table(table), p)
     return parent, path
 
 
 def test_dataset_splits_holdout_tiles(env):
     _, path = env
-    ds, hold = load_stage2_dataset(path, BCFG, CFG)
+    with path.read() as lp:
+        ds, hold = load_stage2_dataset(lp, BCFG, CFG)
     assert sorted(set(ds.tiles)) == sorted(TRAIN) and set(hold.tiles) == {HOLD}
     assert set(ds.y) == {0, 1} and ds.X.shape[1] == len(feature_names(GROUPS))
 

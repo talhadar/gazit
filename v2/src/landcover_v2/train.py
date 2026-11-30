@@ -20,6 +20,8 @@ from landcover.sample import sample_key
 from landcover.train import Dataset, compare_runs, cross_validate, tune
 
 from .features import feature_names
+from landcover.storage import Ref, as_ref
+
 from .paths import new_run_dir, sample_table_path
 
 log = logging.getLogger("landcover_v2.train")
@@ -39,11 +41,17 @@ def load_dataset(path: Path, cfg: Config) -> Dataset:
     return Dataset(X, table["label"].to_numpy().astype(int), tiles, feats)
 
 
-def train_model(year: int, cfg: Config, samples: Path | None = None, baseline: Path | None = None) -> Path:
+def train_model(year: int, cfg: Config, samples: "Ref | Path | str | None" = None,
+                baseline: Path | None = None) -> Path:
+    ref = as_ref(samples) if samples else sample_table_path(year, sample_key(cfg))
+    if not ref.exists():
+        raise FileNotFoundError(f"{ref} missing; run `sample` first")
+    with ref.read() as local:
+        return _train_model(year, cfg, local, baseline)
+
+
+def _train_model(year: int, cfg: Config, samples: Path, baseline: Path | None) -> Path:
     backend = get_backend(cfg.model.backend)
-    samples = samples or sample_table_path(year, sample_key(cfg))
-    if not samples.exists():
-        raise FileNotFoundError(f"{samples} missing; run `sample` first")
     ds = load_dataset(samples, cfg)
     n_classes = max(cfg.classes.names) + 1
     if set(np.unique(ds.y)) != set(cfg.classes.names):

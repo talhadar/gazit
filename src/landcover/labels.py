@@ -25,6 +25,7 @@ from rasterio.warp import Resampling, reproject, transform_bounds, transform_geo
 from scipy.ndimage import distance_transform_edt
 
 from .config import Config
+from .storage import Ref
 from .paths import composite_path, hand_label_path, label_codes_path, label_path
 
 log = logging.getLogger("landcover.labels")
@@ -70,7 +71,8 @@ def tile_grid(tile: str, year: int) -> Grid:
     for month in range(1, 13):
         p = composite_path(tile, year, month)
         if p.exists():
-            return grid_from_raster(p)
+            with p.read() as local:
+                return grid_from_raster(local)
     raise FileNotFoundError(f"no composite for {tile} {year}; run `composite` first (provides the tile grid)")
 
 
@@ -221,29 +223,27 @@ def inputs_hash(cfg: Config, hand_file: Path | None) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def _write(path: Path, arr: np.ndarray, grid: Grid, nodata: int | None, names: list[str],
+def _write(ref: Ref, arr: np.ndarray, grid: Grid, nodata: int | None, names: list[str],
            dtype: str = "uint8", tags: dict | None = None) -> None:
     arr = arr[None] if arr.ndim == 2 else arr
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with rasterio.open(tmp, "w", driver="COG", dtype=dtype, count=arr.shape[0], height=grid.shape[0],
-                       width=grid.shape[1], crs=grid.crs, transform=grid.transform, nodata=nodata,
-                       compress="DEFLATE", blocksize=512, overview_resampling="nearest") as dst:
-        dst.write(arr)
-        for i, n in enumerate(names, 1):
-            dst.set_band_description(i, n)
-        if tags:
-            dst.update_tags(**tags)
-    tmp.replace(path)
+    with ref.write() as tmp:
+        with rasterio.open(tmp, "w", driver="COG", dtype=dtype, count=arr.shape[0], height=grid.shape[0],
+                           width=grid.shape[1], crs=grid.crs, transform=grid.transform, nodata=nodata,
+                           compress="DEFLATE", blocksize=512, overview_resampling="nearest") as dst:
+            dst.write(arr)
+            for i, n in enumerate(names, 1):
+                dst.set_band_description(i, n)
+            if tags:
+                dst.update_tags(**tags)
 
 
-def _stored_hash(path: Path) -> str | None:
-    with rasterio.open(path) as ds:
+def _stored_hash(ref: Ref) -> str | None:
+    with ref.read() as p, rasterio.open(p) as ds:
         return ds.tags().get("inputs_hash")
 
 
 def build_labels(tile: str, year: int, cfg: Config, sources: list[LabelSource] | None = None,
-                 grid: Grid | None = None, force: bool = False) -> Path:
+                 grid: Grid | None = None, force: bool = False) -> Ref:
     """Write the per-tile label raster, original-codes stack and hand-label id raster.
 
     Pipeline: consensus of the sources -> hand-label override -> context-tree exclusion.
@@ -260,7 +260,7 @@ def build_labels(tile: str, year: int, cfg: Config, sources: list[LabelSource] |
     grid = grid or tile_grid(tile, year)
     sources = sources or [SOURCES[n]() for n in ("worldcover", "esri")]
     if codes_out.exists() and not force:  # base sources unchanged: reuse the fetched codes
-        with rasterio.open(codes_out) as ds:
+        with codes_out.read() as cp, rasterio.open(cp) as ds:
             codes = {src.name: ds.read(i) for i, src in enumerate(sources, 1)} if ds.count == len(sources) else None
     else:
         codes = None

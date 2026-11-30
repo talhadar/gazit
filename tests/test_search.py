@@ -55,7 +55,6 @@ def test_pagination_follows_next_link():
 
 
 def test_scene_table_cached_not_requeried(tmp_path, monkeypatch):
-    monkeypatch.setenv("LANDCOVER_DATA", str(tmp_path))
     calls = []
 
     def fake(tile, year):

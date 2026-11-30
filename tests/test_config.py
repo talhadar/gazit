@@ -64,3 +64,11 @@ def test_cli_rejects_bad_config(tmp_path, capsys):
     bad = tmp_path / "bad.yaml"
     bad.write_text("year: 1\n")
     assert main(["train", "-c", str(bad)]) == 2
+
+
+def test_cli_fails_fast_without_storage_config(monkeypatch, capsys, tmp_path):
+    from landcover.cli import main
+    monkeypatch.delenv("LANDCOVER_STORAGE", raising=False)
+    monkeypatch.chdir(tmp_path)  # no .env here
+    rc = main(["search", "-c", str(__import__("pathlib").Path(__file__).parent.parent / "configs" / "v1.yaml")])
+    assert rc == 2 and "storage" in capsys.readouterr().err.lower()

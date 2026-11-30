@@ -4,12 +4,15 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
 from . import __version__
 from .config import Config, load_config, validate_tile
 from .logging_setup import setup_logging
+from .paths import storage
+from .storage import STORAGE_ENV, StorageNotConfigured
 
 log = logging.getLogger("landcover")
 
@@ -39,6 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
     for name, help_ in SUBCOMMANDS.items():
         sp = sub.add_parser(name, help=help_, description=help_)
         sp.add_argument("--config", "-c", type=Path, required=True, help="YAML config file")
+        sp.add_argument("--storage", type=Path, help="storage.yaml (default: $LANDCOVER_STORAGE)")
         sp.add_argument("--tiles", "-t", nargs="+", type=_tile, metavar="TILE",
                         help="MGRS tiles (default: training tiles from config)")
         sp.add_argument("--year", "-y", type=int, help="Year (default: from config)")
@@ -73,6 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
                             help="earlier run directory; writes comparison.json of before/after CV metrics")
     sp = sub.add_parser("mosaic", help=MOSAIC_HELP, description=MOSAIC_HELP)
     sp.add_argument("--config", "-c", type=Path, required=True, help="YAML config file")
+    sp.add_argument("--storage", type=Path, help="storage.yaml (default: $LANDCOVER_STORAGE)")
     sp.add_argument("--area", type=Path, required=True, help="GeoJSON file with the area of interest")
     sp.add_argument("--from", dest="date_from", required=True, metavar="DATE", help="from-date, YYYY-MM[-DD]")
     sp.add_argument("--to", dest="date_to", required=True, metavar="DATE", help="to-date, YYYY-MM[-DD]")
@@ -81,7 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="plan only the from-month and the to-month, not every month between them")
     sp.add_argument("--plan", action="store_true",
                     help="print the tile-by-month plan as JSON and exit")
-    sp.add_argument("--out-dir", type=Path, help="job folder (default: <data>/jobs/<name>)")
+    sp.add_argument("--out-dir", type=Path, help="job folder (default: the jobs location/<name>)")
     sp.add_argument("--no-mask", action="store_true",
                     help="keep imagery outside the polygon (default: reflectance 0, quality 2)")
     sp.add_argument("--buffer", type=int, default=0, metavar="PX",
@@ -118,7 +123,14 @@ def run_mosaic(args: argparse.Namespace, cfg: Config | None = None) -> int:
         sys.stdout.write("\n")
         return 0
     name = plan["name"] or "area"
-    out_dir = args.out_dir or jobs_dir() / name
+    if args.out_dir:
+        out_dir = args.out_dir
+    else:
+        job_ref = jobs_dir() / name
+        out_dir = job_ref.local_path()
+        if out_dir is None:
+            print("error: the jobs location is not local; pass --out-dir", file=sys.stderr)
+            return 2
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "aoi.geojson").write_text(json.dumps(aoi.geojson()), encoding="utf-8")
     if args.download:
@@ -207,6 +219,13 @@ def run_stage(name: str, cfg: Config, tiles: list[str], year: int, force: bool =
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(args.verbose)
+    if args.storage:
+        os.environ[STORAGE_ENV] = str(args.storage)  # also inherited by subprocesses
+    try:
+        storage()
+    except StorageNotConfigured as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     try:
         cfg = load_config(args.config)
     except Exception as e:  # invalid or missing config

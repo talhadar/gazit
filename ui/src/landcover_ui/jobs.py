@@ -44,7 +44,11 @@ Executor = Callable[..., int]
 
 
 def default_jobs_root() -> Path:
-    return Path(os.environ.get("LANDCOVER_DATA", "data")) / "jobs"
+    from landcover.paths import local_dir
+    root = local_dir("jobs")
+    if root is None:
+        raise RuntimeError("the jobs location is not on local storage (S3 jobs arrive with the UI storage work)")
+    return root
 
 
 def _now() -> str:
@@ -278,8 +282,8 @@ class JobStore:
 
 
 def _default_composite_exists(tile: str, year: int, month: int) -> bool:
-    root = Path(os.environ.get("LANDCOVER_DATA", "data"))
-    return (root / "composites" / tile / f"{tile}_{year}{month:02d}.tif").exists()
+    from landcover.paths import composite_path
+    return composite_path(tile, year, month).exists()
 
 
 def _default_composite_delete(tiles: list[str], year: int, month: int) -> list[tuple[Path, int]]:

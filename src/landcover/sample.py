@@ -21,6 +21,7 @@ from rasterio.windows import Window
 from .config import Config
 from .features import GROUPS, QUALITY_NODATA, compute_features, feature_names, required_halo
 from .predict import read_stack
+from .storage import Ref, read_all
 from .paths import (composite_path, hand_label_path, label_codes_path, label_path, sample_part_path,
                     sample_table_path)
 
@@ -37,12 +38,12 @@ def sample_key(cfg: Config) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:8]
 
 
-def _open_composites(tile: str, year: int) -> list[Path]:
-    paths = [composite_path(tile, year, m) for m in range(1, 13)]
-    missing = [p.name for p in paths if not p.exists()]
+def _composite_refs(tile: str, year: int) -> list[Ref]:
+    refs = [composite_path(tile, year, m) for m in range(1, 13)]
+    missing = [r.name for r in refs if not r.exists()]
     if missing:
         raise FileNotFoundError(f"{tile}: missing composites {missing}; run `composite` first")
-    return paths
+    return refs
 
 
 def valid_month_count(paths: list[Path]) -> np.ndarray:
@@ -137,33 +138,34 @@ def _features_at(paths: list[Path], rows: np.ndarray, cols: np.ndarray, groups: 
     return names, np.concatenate(chunks) if chunks else np.zeros((0, 0), np.float32)
 
 
-def sample_tile(tile: str, year: int, cfg: Config) -> Path:
+def sample_tile(tile: str, year: int, cfg: Config) -> Ref:
     """Write the per-tile sample part. Idempotent."""
     key = sample_key(cfg)
     out = sample_part_path(tile, year, key)
     if out.exists():
         log.info("%s: sample part exists, skipping", tile)
         return out
-    paths = _open_composites(tile, year)
+    refs = _composite_refs(tile, year)
     for p in (label_path(tile, year), label_codes_path(tile, year)):
         if not p.exists():
             raise FileNotFoundError(f"{tile}: {p.name} missing; run `labels` first")
-    with rasterio.open(label_path(tile, year)) as ds:
+    with label_path(tile, year).read() as lp, rasterio.open(lp) as ds:
         label = ds.read(1)
     classes = sorted(cfg.classes.names)
-    hand_p = hand_label_path(tile, year)
-    if hand_p.exists():
-        with rasterio.open(hand_p) as ds:
+    hand_ref = hand_label_path(tile, year)
+    if hand_ref.exists():
+        with hand_ref.read() as hp, rasterio.open(hp) as ds:
             hand = ds.read(1)
     else:  # labels built before hand-label support
         hand = np.zeros(label.shape, np.int32)
-    idx = draw_samples(label, valid_month_count(paths), classes, cfg.sampling.per_class_per_tile,
-                       cfg.sampling.seed, tile, hand, cfg.sampling.hand_label_share)
-    w = label.shape[1]
-    rows, cols = idx // w, idx % w
-    with rasterio.open(label_codes_path(tile, year)) as ds:
-        codes = ds.read()[:, rows, cols]
-    names, feats = _features_at(paths, rows, cols, cfg.features.groups)
+    with read_all(refs) as paths:
+        idx = draw_samples(label, valid_month_count(paths), classes, cfg.sampling.per_class_per_tile,
+                           cfg.sampling.seed, tile, hand, cfg.sampling.hand_label_share)
+        w = label.shape[1]
+        rows, cols = idx // w, idx % w
+        with label_codes_path(tile, year).read() as cp, rasterio.open(cp) as ds:
+            codes = ds.read()[:, rows, cols]
+        names, feats = _features_at(paths, rows, cols, cfg.features.groups)
 
     table = {"tile": pa.array([tile] * len(idx), pa.string()),
              "row": pa.array(rows, pa.int32()), "col": pa.array(cols, pa.int32()),
@@ -174,21 +176,19 @@ def sample_tile(tile: str, year: int, cfg: Config) -> Path:
              "label": pa.array(label[rows, cols], pa.uint8())}
     for i, n in enumerate(names):
         table[n] = pa.array(feats[:, i], pa.float32(), from_pandas=False)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(out.name + ".tmp")
-    pq.write_table(pa.table(table), tmp, compression="zstd")
-    tmp.replace(out)
+    with out.write() as tmp:
+        pq.write_table(pa.table(table), tmp, compression="zstd")
     log.info("%s: wrote %d samples", tile, len(idx))
     return out
 
 
-def build_sample_table(tiles: list[str], year: int, cfg: Config) -> Path:
+def build_sample_table(tiles: list[str], year: int, cfg: Config) -> Ref:
     """Sample every tile, then merge the parts into the single table (rebuilt each run)."""
     parts = [sample_tile(t, year, cfg) for t in tiles]
     out = sample_table_path(year, sample_key(cfg))
-    table = pa.concat_tables([pq.read_table(p) for p in parts])
-    tmp = out.with_name(out.name + ".tmp")
-    pq.write_table(table, tmp, compression="zstd")
-    tmp.replace(out)
+    with read_all(parts) as paths:
+        table = pa.concat_tables([pq.read_table(p) for p in paths])
+    with out.write() as tmp:
+        pq.write_table(table, tmp, compression="zstd")
     log.info("sample table: %s (%d rows, %d tiles)", out, table.num_rows, len(tiles))
     return out

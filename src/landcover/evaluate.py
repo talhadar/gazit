@@ -149,7 +149,7 @@ def evaluate_tile(tile: str, year: int, cfg: Config, run_dir: Path, polys: list 
     pred = _read1(pred_file)
     grid = grid_from_raster(pred_file)
     build_labels(tile, year, cfg)  # idempotent; guarantees the original-codes stack exists
-    with rasterio.open(label_codes_path(tile, year)) as ds:
+    with label_codes_path(tile, year).read() as cp, rasterio.open(cp) as ds:
         codes = {"worldcover": ds.read(1), "esri": ds.read(2)}
     products = {k: map_codes(v, source_mapping(cfg, k), nodata) for k, v in codes.items()}
     consensus = combine(codes, cfg)  # pure weak labels: no hand overrides, no tree exclusion

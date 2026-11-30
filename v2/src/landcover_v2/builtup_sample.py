@@ -21,6 +21,7 @@ from landcover.config import Config
 from landcover.features import QUALITY_NODATA, _norm_diff
 from landcover.labels import source_mapping
 from landcover.paths import composite_path, label_codes_path
+from landcover.storage import Ref, read_all
 from landcover.sample import draw_samples
 
 from .builtup_config import BareSoil, BuiltupConfig
@@ -88,15 +89,15 @@ def _month_masks(path: Path, rule: BareSoil | None) -> tuple[np.ndarray, np.ndar
     return usable, bare
 
 
-def sample_tile(tile: str, year: int, bcfg: BuiltupConfig, cfg: Config) -> Path:
+def sample_tile(tile: str, year: int, bcfg: BuiltupConfig, cfg: Config) -> Ref:
     """Write the per-tile stage-2 sample part. Idempotent."""
     key = sample_key(bcfg, cfg)
     out = builtup_sample_part_path(tile, year, key)
     if out.exists():
         log.info("%s: built-up sample part exists, skipping", tile)
         return out
-    paths = {m: composite_path(tile, year, m) for m in MONTHS}
-    missing = [p.name for p in paths.values() if not p.exists()]
+    refs = {m: composite_path(tile, year, m) for m in MONTHS}
+    missing = [p.name for p in refs.values() if not p.exists()]
     if missing:
         raise FileNotFoundError(f"{tile}: missing composites {missing}; run `composite` first")
     need = {"builtup labels (run `builtup-labels`)": [builtup_label_path(tile, year), builtup_fraction_path(tile, year)],
@@ -105,14 +106,19 @@ def sample_tile(tile: str, year: int, bcfg: BuiltupConfig, cfg: Config) -> Path:
         for p in ps:
             if not p.exists():
                 raise FileNotFoundError(f"{tile}: {p.name} missing; {what}")
-    with rasterio.open(builtup_label_path(tile, year)) as ds:
+    with read_all(list(refs.values())) as local:
+        return _write_part(tile, year, bcfg, cfg, out, dict(zip(refs, local)))
+
+
+def _write_part(tile: str, year: int, bcfg: BuiltupConfig, cfg: Config, out: Ref, paths: dict[int, Path]) -> Ref:
+    with builtup_label_path(tile, year).read() as lp, rasterio.open(lp) as ds:
         label3 = ds.read(1)
         stored = ds.tags().get("inputs_hash")
     if stored != bcfg.label_fingerprint():
         raise ValueError(f"{tile}: built-up labels were built with different settings; re-run `builtup-labels`")
-    with rasterio.open(builtup_fraction_path(tile, year)) as ds:
+    with builtup_fraction_path(tile, year).read() as fp, rasterio.open(fp) as ds:
         fraction = ds.read(1)
-    with rasterio.open(label_codes_path(tile, year)) as ds:
+    with label_codes_path(tile, year).read() as cp, rasterio.open(cp) as ds:
         codes_all = ds.read()
     eligible = eligible_mask(codes_all, cfg)
     if not (eligible & (label3 != UNLABELLED)).any():
@@ -159,21 +165,19 @@ def sample_tile(tile: str, year: int, bcfg: BuiltupConfig, cfg: Config) -> Path:
              "building_fraction": pa.array(cat("building_fraction"), pa.float32())}
     for i, nm in enumerate(names):
         table[nm] = pa.array(feats[:, i], pa.float32(), from_pandas=False)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(out.name + ".tmp")
-    pq.write_table(pa.table(table), tmp, compression="zstd")
-    tmp.replace(out)
+    with out.write() as tmp:
+        pq.write_table(pa.table(table), tmp, compression="zstd")
     log.info("%s: wrote %d samples", tile, n)
     return out
 
 
-def build_sample_table(tiles: list[str], year: int, bcfg: BuiltupConfig, cfg: Config) -> Path:
+def build_sample_table(tiles: list[str], year: int, bcfg: BuiltupConfig, cfg: Config) -> Ref:
     """Sample every tile, then merge the parts into one table (rebuilt each run)."""
     parts = [sample_tile(t, year, bcfg, cfg) for t in tiles]
     out = builtup_sample_table_path(year, sample_key(bcfg, cfg))
-    table = pa.concat_tables([pq.read_table(p) for p in parts])
-    tmp = out.with_name(out.name + ".tmp")
-    pq.write_table(table, tmp, compression="zstd")
-    tmp.replace(out)
+    with read_all(parts) as local:
+        table = pa.concat_tables([pq.read_table(p) for p in local])
+    with out.write() as tmp:
+        pq.write_table(table, tmp, compression="zstd")
     log.info("built-up sample table: %s (%d rows, %d tiles)", out, table.num_rows, len(tiles))
     return out
