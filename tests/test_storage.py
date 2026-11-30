@@ -157,3 +157,19 @@ def test_location_ref_from_local_path(tmp_path):
     assert (tmp_path / "in" / "aoi.geojson").read_text() == "{}"
     with pytest.raises(NotImplementedError):
         Ref.parse("s3://bucket/key")
+
+
+def test_folders_are_not_objects(storage_yaml):
+    cfg = load_storage()
+    cfg.ref("runs", "r1/model.txt").write_text("x")
+    folder = cfg.ref("runs", "r1")
+    assert not folder.exists()
+    assert folder.delete() is False
+
+
+def test_failed_publish_leaves_no_temp_file(storage_yaml):
+    cfg = load_storage()
+    cfg.ref("runs", "r1/model.txt").write_text("x")
+    with pytest.raises(OSError):
+        cfg.ref("runs", "r1").write_text("y")  # a folder sits at the destination
+    assert [r.key for r in cfg.ref("runs", "r1").list().objects] == ["r1/model.txt"]

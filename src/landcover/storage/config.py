@@ -50,6 +50,13 @@ class S3BackendSpec(_Strict):
     region: str | None = None
     profile: str | None = None  # a profile *name* only; never secrets
 
+    @field_validator("bucket")
+    @classmethod
+    def _bucket(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("bucket must not be empty")
+        return v.strip()
+
     @field_validator("prefix")
     @classmethod
     def _prefix(cls, v: str) -> str:

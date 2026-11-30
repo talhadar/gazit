@@ -115,10 +115,10 @@ class Ref:
             yield staged
             if not staged.exists():
                 raise FileNotFoundError(f"nothing was written to the staged path for {self}")
+            self.backend.commit_write(staged, self._full)
         except BaseException:
             self.backend.abort_write(staged)
             raise
-        self.backend.commit_write(staged, self._full)
 
     def read_text(self) -> str:
         with self.read() as p:

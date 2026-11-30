@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +48,8 @@ class LocalBackend:
             st = self._p(key).stat()
         except (FileNotFoundError, NotADirectoryError):
             return None
+        if not stat.S_ISREG(st.st_mode):
+            return None  # folders are not objects
         return ObjectInfo(st.st_size, f"{st.st_mtime_ns}-{st.st_size}")
 
     def local_path(self, key: str) -> Path | None:
@@ -68,10 +71,20 @@ class LocalBackend:
         staged = self.begin_write(key)
         try:
             staged.write_bytes(data)
+            dest = self._p(key)
+            if dest.exists():
+                return False
             try:
-                os.link(staged, self._p(key))  # atomic, fails if the target exists
+                os.link(staged, dest)  # atomic, fails if the target exists
             except FileExistsError:
                 return False
+            except OSError:  # no hard-link support: exclusive create instead
+                try:
+                    fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                except FileExistsError:
+                    return False
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
             return True
         finally:
             staged.unlink(missing_ok=True)
@@ -98,8 +111,11 @@ class LocalBackend:
         return Listing(tuple(keys), tuple(dirs))
 
     def delete(self, key: str) -> bool:
+        p = self._p(key)
+        if p.is_dir():
+            return False  # folders are not objects
         try:
-            self._p(key).unlink()
+            p.unlink()
         except (FileNotFoundError, NotADirectoryError):
             return False
         return True
