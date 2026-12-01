@@ -14,7 +14,7 @@
   };
 
   const state = {
-    localClient: false,   // set by probeBrowse: folder browsing and Show in folder only work from the server machine
+    localClient: false,   // set by probeLocalClient: Show in folder only work from the server machine
     aoi: null,            // normalised GeoJSON Feature (WGS84)
     plan: null,
     planSeq: 0,           // only the newest plan response is applied
@@ -499,9 +499,7 @@
       const job = await postJSON("/api/jobs", {
         aoi: state.aoi, end: endValue(), every_months: everyMonths(),
         name: $("in-name").value.trim() || null,
-        keep_composites: $("in-keep").checked,
         profile: $("in-profile").value || null, confirmed: $("in-confirm").checked,
-        output_dir: outputDirValue(),
       });
       toast(`Queued ${job.name}${job.queue_position ? ` · position ${job.queue_position}` : ""}`);
       showTab("jobs");
@@ -515,202 +513,15 @@
     }
   });
 
-  // ------------------------------------------------------------------ results folder (remembered between sessions)
-  let defaultOutput = "";
-  const outputDirValue = () => {      // null = "use the default", which is also what the pre-filled default means
-    const v = $("in-output-dir").value.trim();
-    return !v || v === defaultOutput ? null : v;
-  };
-  function updateOutputReset() {
-    $("btn-output-reset").hidden = !defaultOutput || $("in-output-dir").value.trim() === defaultOutput;
-  }
-  async function loadSettings() {
+  // ------------------------------------------------------------------ server machine?
+  // Keep composites and the results folder are server settings (LANDCOVER_KEEP_COMPOSITES, LANDCOVER_RESULTS_DIR),
+  // not form fields. All that is left here is whether this browser runs on the server machine (Show in folder).
+  async function probeLocalClient() {      // 403 = server not reached from this machine
     try {
-      const s = await (await fetch("/api/settings")).json();
-      defaultOutput = s.default_output_parent || "";
-      fb.bucket = s.s3_bucket || null;
-      const input = $("in-output-dir");
-      if (!input.value.trim()) input.value = s.last_output_parent || defaultOutput;   // never clobber what was typed
-    } catch (_) { /* no settings: the field stays empty and submits as default */ }
-    updateOutputReset();
-    probeBrowse();
-  }
-  $("in-output-dir").addEventListener("input", updateOutputReset);
-  $("btn-output-reset").addEventListener("click", () => {
-    $("in-output-dir").value = defaultOutput;
-    updateOutputReset();
-  });
-
-  // ------------------------------------------------------------------ folder browser dialog (local clients only)
-  const fb = { cur: null, parent: null, seq: 0, opener: null, place: "local", bucket: null, s3Prefix: "" };
-  const fbEl = $("fb");
-  async function fbLoad(path) {
-    const seq = ++fb.seq;
-    const q = path ? `?path=${encodeURIComponent(path)}` : "";
-    let r, data = null;
-    try { r = await fetch(`/api/fs/dirs${q}`); data = await r.json(); }
-    catch (_) { if (seq === fb.seq) fbError("Could not reach the server."); return null; }
-    if (seq !== fb.seq) return null;
-    if (r.status === 403) { fbClose(); setPickerMode(false); toast("Folder browsing is only available on the server machine."); return null; }
-    if (!r.ok) { fbError((data && data.detail) || `request failed (${r.status})`); return null; }
-    fb.cur = data.path; fb.parent = data.parent;
-    $("fb-path").textContent = data.path; $("fb-path").title = data.path;
-    $("fb-use").disabled = !!data.error;
-    fbError(data.error || "");
-    const short = $("fb-short");
-    short.replaceChildren(...data.shortcuts.map((s) => {
-      const b = el("button", "fb-sc", s.label);
-      b.type = "button"; b.title = s.path;
-      b.classList.toggle("on", s.path === data.path);
-      b.addEventListener("click", () => fbLoad(s.path));
-      return b;
-    }));
-    const list = $("fb-list");
-    const rows = [];
-    const join = (name) => data.path.replace(/[\\/]+$/, "") + (data.path.includes("\\") ? "\\" : "/") + name;
-    if (data.parent) {
-      const li = el("li"); const b = el("button", "fb-row up", "..  parent folder");
-      b.type = "button"; b.addEventListener("click", () => fbLoad(data.parent));
-      li.append(b); rows.push(li);
-    }
-    data.dirs.forEach((name) => {
-      const li = el("li"); const b = el("button", "fb-row");
-      const ic = el("i", "fb-ico"); ic.setAttribute("aria-hidden", "true");
-      b.append(ic, el("span", null, name)); b.type = "button";
-      b.addEventListener("click", () => fbLoad(join(name)));
-      li.append(b); rows.push(li);
-    });
-    if (!data.dirs.length && !data.error) { const li = el("li", "fb-empty", "No subfolders here."); rows.push(li); }
-    list.replaceChildren(...rows);
-    list.scrollTop = 0;
-    return data;
-  }
-  async function fbLoadS3(prefix) {
-    const seq = ++fb.seq;
-    let r, data = null;
-    try { r = await fetch(`/api/s3/dirs?prefix=${encodeURIComponent(prefix || "")}`); data = await r.json(); }
-    catch (_) { if (seq === fb.seq) fbError("Could not reach the server."); return null; }
-    if (seq !== fb.seq) return null;
-    if (r.status === 403) { fbClose(); setPickerMode(false); toast("Folder browsing is only available on the server machine."); return null; }
-    if (!r.ok) { fbError((data && data.detail) || `request failed (${r.status})`); return null; }
-    fb.cur = data.uri; fb.s3Prefix = data.prefix; fb.parent = data.parent;
-    $("fb-path").textContent = data.uri; $("fb-path").title = data.uri;
-    $("fb-use").disabled = !!data.error;
-    fbError(data.error || "");
-    $("fb-short").replaceChildren();
-    const rows = [];
-    if (data.parent !== null) {
-      const li = el("li"); const b = el("button", "fb-row up", "..  parent folder");
-      b.type = "button"; b.addEventListener("click", () => fbLoadS3(data.parent));
-      li.append(b); rows.push(li);
-    }
-    data.dirs.forEach((name) => {
-      const li = el("li"); const b = el("button", "fb-row");
-      const ic = el("i", "fb-ico"); ic.setAttribute("aria-hidden", "true");
-      b.append(ic, el("span", null, name)); b.type = "button";
-      b.addEventListener("click", () => fbLoadS3(data.prefix ? `${data.prefix}/${name}` : name));
-      li.append(b); rows.push(li);
-    });
-    if (!data.dirs.length && !data.error) rows.push(el("li", "fb-empty", "No folders here. Use this one, or make a new folder."));
-    $("fb-list").replaceChildren(...rows);
-    $("fb-list").scrollTop = 0;
-    return data;
-  }
-  function fbSetPlace(place) {
-    fb.place = place;
-    for (const [id, p] of [["fb-pl-local", "local"], ["fb-pl-s3", "s3"]]) {
-      $(id).classList.toggle("on", p === place); $(id).setAttribute("aria-selected", String(p === place));
-    }
-    fbNewClose();
-    $("fb-short").hidden = place === "s3";
-  }
-  async function fbSwitch(place) {
-    if (place === fb.place) return;
-    fbSetPlace(place);
-    if (place === "s3") await fbLoadS3("");
-    else await fbLoad(null);
-  }
-  $("fb-pl-local").addEventListener("click", () => fbSwitch("local"));
-  $("fb-pl-s3").addEventListener("click", () => fbSwitch("s3"));
-  function fbError(msg) { const e = $("fb-err"); e.textContent = msg; e.hidden = !msg; }
-  function fbNewError(msg) { const e = $("fb-new-err"); e.textContent = msg; e.hidden = !msg; }
-  function fbNewClose() { $("fb-new").hidden = true; $("fb-mk").hidden = false; fbNewError(""); $("fb-new-name").value = ""; }
-  function fbClose() {
-    fbEl.hidden = true; fbNewClose(); fb.seq++;
-    if (fb.opener) fb.opener.focus();
-  }
-  async function fbOpen() {
-    try { await fbOpenInner(); } catch (err) { toast(`Folder dialog failed: ${err && err.message || err}`); throw err; }
-  }
-  async function fbOpenInner() {
-    fb.opener = $("btn-output-browse");
-    const typed = $("in-output-dir").value.trim();
-    fbEl.hidden = false; fbNewClose();
-    $("fb-places").hidden = !fb.bucket;
-    const m = fb.bucket && /^s3:\/\/([^/]+)\/?(.*)$/.exec(typed);
-    fbSetPlace(m && m[1] === fb.bucket ? "s3" : "local");
-    let d = null;
-    if (fb.place === "s3") d = await fbLoadS3(m[2].replace(/\/+$/, ""));
-    else d = typed && !typed.startsWith("s3://") ? await fbLoad(typed) : null;
-    if (!d && !fbEl.hidden) d = await (fb.place === "s3" ? fbLoadS3("") : fbLoad(null));   // typed path was relative or unusable: start at home
-    if (d && typed && d.error) { /* the field's folder does not exist yet: the dialog shows why, user can go up */ }
-    $("fb-use").focus();
-  }
-  $("btn-output-browse").addEventListener("click", fbOpen);
-  // On the server machine the field is a picker: read-only, and clicking it (or Enter/Space) opens the dialog.
-  $("in-output-dir").addEventListener("click", () => { if ($("in-output-dir").readOnly) fbOpen(); });
-  $("in-output-dir").addEventListener("keydown", (e) => {
-    if ($("in-output-dir").readOnly && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); fbOpen(); }
-  });
-  function setPickerMode(on) {
-    const i = $("in-output-dir");
-    i.readOnly = on; i.classList.toggle("picker", on);
-    i.title = on ? "Click to choose a folder" : "";
-  }
-  $("fb-cancel").addEventListener("click", fbClose);
-  $("fb-x").addEventListener("click", fbClose);
-  fbEl.addEventListener("mousedown", (e) => { if (e.target === fbEl) fbClose(); });
-  $("fb-use").addEventListener("click", () => {
-    if (!fb.cur) return;
-    $("in-output-dir").value = fb.cur;
-    updateOutputReset();
-    fbClose();
-  });
-  $("fb-mk").addEventListener("click", () => { $("fb-new").hidden = false; $("fb-mk").hidden = true; $("fb-new-name").focus(); });
-  $("fb-new-cancel").addEventListener("click", () => { fbNewClose(); $("fb-mk").focus(); });
-  $("fb-new").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    fbNewError("");
-    try {
-      if (fb.place === "s3") {
-        const r = await postJSON("/api/s3/mkdir", { prefix: fb.s3Prefix, name: $("fb-new-name").value });
-        fbNewClose();
-        await fbLoadS3(r.prefix);          // an implicit prefix: it shows as empty until results land in it
-      } else {
-        const r = await postJSON("/api/fs/mkdir", { parent: fb.cur, name: $("fb-new-name").value });
-        fbNewClose();
-        await fbLoad(r.path);
-      }
-    } catch (err) { fbNewError(err.message); }
-  });
-  document.addEventListener("keydown", (e) => {
-    if (fbEl.hidden) return;
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); fbClose(); }
-    else if (e.key === "Tab") {         // keep focus inside the dialog
-      const f = [...fbEl.querySelectorAll("button, input")].filter((n) => !n.disabled && n.offsetParent !== null);
-      if (!f.length) return;
-      const first = f[0], last = f[f.length - 1];
-      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-    }
-  }, true);
-  async function probeBrowse() {      // 403 = server not reached from this machine: keep the plain text box
-    try {
-      const r = await fetch("/api/fs/dirs?path=" + encodeURIComponent(defaultOutput || ""));
+      const r = await fetch("/api/fs/dirs");
       state.localClient = r.ok;
-      setPickerMode(r.ok);
       document.querySelectorAll(".job-path .btn-mini:last-child:not([data-s3])").forEach((b) => { b.hidden = !r.ok; });
-    } catch (_) { setPickerMode(false); }
+    } catch (_) { /* leave localClient false */ }
   }
 
   // ------------------------------------------------------------------ model + credentials
@@ -1859,7 +1670,7 @@
   updateNamePreview();
   updateStart();
   health();
-  loadSettings();
+  probeLocalClient();
   loadModels();
   loadProfiles();
   pollJobs();

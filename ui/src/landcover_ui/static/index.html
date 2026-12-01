@@ -118,23 +118,6 @@
         <small class="mono" id="model-info"></small>
         <small class="mono" id="refine-info"></small>
       </div>
-      <label class="check" id="keep-row">
-        <input type="checkbox" id="in-keep">
-        <span>
-          Keep downloaded composites
-          <small class="mono">&asymp;1.2 GB per tile-month. Off: deleted once a month is classified.</small>
-        </span>
-      </label>
-      <div class="field" role="group" aria-labelledby="output-label">
-        <span id="output-label">Results folder</span>
-        <div class="with-btn">
-          <input type="text" id="in-output-dir" class="mono" aria-label="Results folder" spellcheck="false" autocomplete="off"
-                 placeholder="Default: inside the data folder" aria-describedby="output-info">
-          <button type="button" id="btn-output-browse" class="btn">Browse&hellip;</button>
-        </div>
-        <small id="output-info" class="mono">Absolute path. Results go in a subfolder named after the job.
-          <button type="button" id="btn-output-reset" class="linklike" hidden>Reset to default</button></small>
-      </div>
       <label class="field">
         <span>Credential profile</span>
         <select id="in-profile"></select>
@@ -295,38 +278,6 @@
     <div class="dropveil" id="dropveil" hidden><div>Drop GeoJSON to set the area</div></div>
     <div class="toast" id="toast" role="status" hidden></div>
   </main>
-</div>
-<div class="fb-veil" id="fb" hidden>
-  <div class="fb-dialog" role="dialog" aria-modal="true" aria-labelledby="fb-title">
-    <header class="fb-head">
-      <h3 id="fb-title">Choose a results folder</h3>
-      <button type="button" id="fb-x" class="btn btn-quiet" aria-label="Cancel">Esc</button>
-    </header>
-    <div class="fb-places" id="fb-places" role="tablist" aria-label="Place" hidden>
-      <button type="button" role="tab" id="fb-pl-local" class="fb-place on" aria-selected="true">Local</button>
-      <button type="button" role="tab" id="fb-pl-s3" class="fb-place" aria-selected="false">S3</button>
-    </div>
-    <p class="fb-path mono" id="fb-path" title=""></p>
-    <div class="fb-body">
-      <nav class="fb-short" id="fb-short" aria-label="Shortcuts"></nav>
-      <div class="fb-main">
-        <p class="fb-err mono" id="fb-err" role="alert" hidden></p>
-        <ul class="fb-list" id="fb-list" aria-label="Folders"></ul>
-      </div>
-    </div>
-    <form class="fb-new" id="fb-new" hidden>
-      <input type="text" id="fb-new-name" placeholder="New folder name" aria-label="New folder name" autocomplete="off" spellcheck="false">
-      <button type="submit" class="btn">Create</button>
-      <button type="button" id="fb-new-cancel" class="btn btn-quiet">Cancel</button>
-    </form>
-    <p class="fb-err mono" id="fb-new-err" role="alert" hidden></p>
-    <footer class="fb-foot">
-      <button type="button" id="fb-mk" class="btn btn-quiet">+ New folder</button>
-      <span class="fb-gap"></span>
-      <button type="button" id="fb-cancel" class="btn btn-quiet">Cancel</button>
-      <button type="button" id="fb-use" class="btn btn-primary">Use this folder</button>
-    </footer>
-  </div>
 </div>
 <script src="/static/vendor/leaflet.js"></script>
 <script src="/static/app.js"></script>

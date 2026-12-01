@@ -66,6 +66,18 @@ def builtup_config() -> Path:
     return Path(os.environ.get("LANDCOVER_BUILTUP_CONFIG", REPO_ROOT / "v2" / "configs" / "builtup.yaml"))
 
 
+def keep_composites_default() -> bool:
+    """``LANDCOVER_KEEP_COMPOSITES``: keep downloaded composites (about 1.2 GB per tile-month) after a month is
+    classified. Off by default: they are deleted. A request body may still set ``keep_composites`` itself."""
+    return os.environ.get("LANDCOVER_KEEP_COMPOSITES", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def results_dir_default() -> str | None:
+    """``LANDCOVER_RESULTS_DIR``: parent folder (absolute path or s3:// URI) for new jobs' results; unset means the
+    jobs location. A request body may still set ``output_dir`` itself."""
+    return os.environ.get("LANDCOVER_RESULTS_DIR", "").strip() or None
+
+
 def basemaps_path() -> Path:
     return Path(os.environ.get("LANDCOVER_BASEMAPS", DEFAULT_BASEMAPS))
 
@@ -431,7 +443,7 @@ def create_app(services: Services | None = None) -> FastAPI:
             if not chk["ok"]:
                 raise HTTPException(422, f"credentials: {chk['message']}")
 
-        out_raw = body.get("output_dir")
+        out_raw = body["output_dir"] if "output_dir" in body else results_dir_default()
         if out_raw is not None and not isinstance(out_raw, str):
             raise HTTPException(422, "output_dir must be a folder path")
         out_parent = (out_raw or "").strip() or None
@@ -441,7 +453,7 @@ def create_app(services: Services | None = None) -> FastAPI:
             out_parent = None           # the displayed default location, submitted as typed: same as leaving it out
         try:
             job = s.queue.submit(aoi.geojson(), plan, name=plan["name"] or "area", config=pipeline_config(),
-                                 model=model, profile=profile, options={"refine": refine, "keep_composites": bool(body.get("keep_composites"))},
+                                 model=model, profile=profile, options={"refine": refine, "keep_composites": bool(body["keep_composites"]) if "keep_composites" in body else keep_composites_default()},
                                  output_parent=out_parent)
         except JobError as e:
             raise HTTPException(422, str(e))

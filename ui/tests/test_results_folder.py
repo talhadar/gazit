@@ -197,6 +197,20 @@ def test_create_with_folder_writes_results_there_and_empty_means_default(jobs_ap
     assert d["output_dir"] == str(jobs_api.svc.get().store.folder((d["id"])).local_path().resolve())
 
 
+def test_server_settings_supply_results_folder_and_keep_composites_when_body_omits_them(jobs_api, tmp_path, monkeypatch):
+    dest = tmp_path / "from-env"
+    dest.mkdir()
+    monkeypatch.setenv("LANDCOVER_RESULTS_DIR", str(dest))
+    monkeypatch.setenv("LANDCOVER_KEEP_COMPOSITES", "1")
+    job = jobs_api.post("/api/jobs", json=body(profile="work")).json()
+    assert job["output_dir"] == str(dest.resolve() / job["id"]) and job["options"]["keep_composites"] is True
+    wait_idle(jobs_api)
+    # an explicit body value still wins
+    other = jobs_api.post("/api/jobs", json=body(profile="work", output_dir="", keep_composites=False)).json()
+    assert other["output_dir"] == str(jobs_api.svc.get().store.folder(other["id"]).local_path().resolve())
+    assert other["options"]["keep_composites"] is False
+
+
 # ---------------------------------------------------------------- phase 2: picker sees job results folders
 def test_class_maps_in_a_custom_folder_are_listed_grouped_by_area(api):
     j, out = make_job(api, True)
