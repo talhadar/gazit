@@ -336,7 +336,7 @@
     $("name-safe").textContent = raw.trim() ? (s ? `folder: ${s}` : "no usable characters") : "";
   }
   $("in-name").addEventListener("input", () => { updateNamePreview(); schedulePlan(); });
-  // End month: year 2020..now, month Jan..Dec (months after today disabled); default is the last full month.
+  // End month: year 2020..now, month Jan..Dec (months after today disabled); default is the current month.
   const FIRST_YEAR = 2020;
   const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const now = new Date(), nowY = now.getFullYear(), nowM = now.getMonth() + 1;
@@ -349,9 +349,8 @@
     if (endMonth.selectedOptions[0] && endMonth.selectedOptions[0].disabled) endMonth.value = String(nowM);
   }
   {
-    const last = nowM === 1 ? [nowY - 1, 12] : [nowY, nowM - 1];     // last full calendar month
-    endYear.value = String(Math.max(FIRST_YEAR, last[0]));
-    endMonth.value = String(last[1]);
+    endYear.value = String(Math.max(FIRST_YEAR, nowY));              // current calendar month
+    endMonth.value = String(nowM);
     syncMonthOptions();
   }
   endYear.addEventListener("change", () => { syncMonthOptions(); schedulePlan(); });
