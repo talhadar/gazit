@@ -37,7 +37,7 @@ from . import rasters
 from . import render
 from .access import CredentialCheck, list_profiles
 from .jobs import JobError, JobQueue, JobRunner, JobStore
-from .models import find_model, list_models
+from .models import latest_model, list_models
 
 log = logging.getLogger("landcover_ui.app")
 
@@ -238,6 +238,10 @@ def create_app(services: Services | None = None) -> FastAPI:
     def models():
         return {"models": list_models()}
 
+    @app.get("/api/models/latest")
+    def models_latest():
+        return {"model": latest_model()}
+
     @app.get("/api/profiles")
     def profiles():
         return list_profiles()
@@ -365,15 +369,11 @@ def create_app(services: Services | None = None) -> FastAPI:
             raise HTTPException(409, f"{summary['to_build']} composites to build is more than {CONFIRM_ABOVE}: "
                                      f"confirm first")
 
-        model_id = body.get("model")
-        if not model_id:
-            raise HTTPException(422, "choose a model")
-        found = find_model(model_id)
+        # The server picks the model and pins it in the job record; any "model" / "refine" in the body is ignored.
+        found = latest_model()
         if not found:
-            raise HTTPException(422, f"unknown model {model_id!r}")
-        refine = bool(body.get("refine"))
-        if refine and not found["refinement"]:
-            raise HTTPException(422, f"no refinement model names {model_id} as its parent")
+            raise HTTPException(422, "No trained model found")
+        refine = bool(found["refinement"])
         model = {"id": found["id"], "run": found["run"], "config": str(model_config()),
                  "classes": found["classes"]}
         if refine:

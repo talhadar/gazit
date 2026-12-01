@@ -73,5 +73,7 @@ def list_models() -> list[dict]:
     return out
 
 
-def find_model(model_id: str) -> dict | None:
-    return next((m for m in list_models() if m["id"] == model_id), None)
+def latest_model() -> dict | None:
+    """The model every new job uses: the newest stage-1 run, with its own newest stage-2 child when one exists
+    (``refinement`` is ``None`` otherwise: never an older model's refinement, never an older model)."""
+    return next(iter(list_models()), None)

@@ -161,29 +161,84 @@ def test_start_queues_runs_and_streams_log(api):
     assert "plan" not in done
 
 
-def test_job_uses_chosen_model_and_profile_and_refine_off_by_default(api):
-    api.post("/api/jobs", json=body(profile="work"))
+def _mosaic_argv(api):
+    return " ".join(map(str, next(c for c in api.steps.calls if c[3] == "mosaic")))
+
+
+def test_job_pins_newest_model_and_refines_with_its_child_run(api):
+    r = api.post("/api/jobs", json=body(profile="work", model="v2_old", refine=False))
+    assert r.status_code == 200, r.text
     wait_idle(api)
-    argv = " ".join(map(str, api.steps.calls[-1]))
-    assert "--model-run" in argv and "v2_new" in argv and "--refine-run" not in argv
+    argv = _mosaic_argv(api)
+    assert "--model-run v2_new" in argv and "--refine-run v2b_a" in argv
+    job = api.svc.store.load(r.json()["id"])
+    assert job["model"]["id"] == "v2_new" and job["model"]["refine_id"] == "v2b_a"
+    assert job["options"]["refine"] is True
     assert any("--profile" in a and "work" in a for a in map(lambda c: " ".join(map(str, c)), api.steps.calls))
 
 
-def test_refine_passes_stage2_run(api):
-    api.post("/api/jobs", json=body(refine=True, profile="work"))
+def test_submitted_model_and_refine_are_ignored(api):
+    for kw in ({}, {"refine": True}, {"refine": False}, {"model": "ghost"}, {"model": None}):
+        b = body(profile="work", **kw)
+        if kw == {}:
+            b.pop("model")
+        r = api.post("/api/jobs", json=b)
+        assert r.status_code == 200, (kw, r.text)
+        assert api.svc.store.load(r.json()["id"])["model"]["id"] == "v2_new"
+
+
+def test_newest_model_without_refinement_runs_unrefined_even_if_older_has_one(api, runs):
+    write_run("v2_newest", "single_image", "2026-06-01T00:00:00+00:00")
+    r = api.post("/api/jobs", json=body(profile="work", refine=True))
+    assert r.status_code == 200
+    job = api.svc.store.load(r.json()["id"])
+    assert job["model"]["id"] == "v2_newest" and "refine_run" not in job["model"]
+    assert job["options"]["refine"] is False
     wait_idle(api)
-    argv = " ".join(map(str, api.steps.calls[-1]))
-    assert "--refine-run" in argv and "v2b_a" in argv
+    argv = _mosaic_argv(api)
+    assert "--model-run v2_newest" in argv and "--refine-run" not in argv
 
 
-def test_refine_rejected_without_matching_stage2(api):
-    r = api.post("/api/jobs", json=body(model="v2_old", refine=True))
-    assert r.status_code == 422 and "refinement" in r.json()["detail"]
+def test_job_without_any_model_is_422(api, runs):
+    import shutil
+    for d in runs.iterdir():
+        shutil.rmtree(d)
+    r = api.post("/api/jobs", json=body())
+    assert r.status_code == 422 and r.json()["detail"] == "No trained model found"
+    assert api.svc.store.list() == []
+
+
+def test_resume_keeps_the_pinned_model_after_a_newer_one_is_trained(api):
+    r = api.post("/api/jobs", json=body(profile="work"))
+    wait_idle(api)
+    job_id = r.json()["id"]
+    write_run("v2_later", "single_image", "2026-09-01T00:00:00+00:00")
+    api.steps.calls.clear()
+    job = api.svc.store.load(job_id)
+    job["months"][0]["status"] = "failed"
+    job["status"] = "failed"
+    api.svc.store.save(job)
+    assert api.post(f"/api/jobs/{job_id}/resume").status_code == 200
+    wait_idle(api)
+    argv = _mosaic_argv(api)
+    assert "--model-run v2_new" in argv and "v2_later" not in argv and "--refine-run v2b_a" in argv
+    assert api.svc.store.load(job_id)["model"]["id"] == "v2_new"
+
+
+def test_latest_model_endpoint_states(api, runs):
+    m = api.get("/api/models/latest").json()["model"]
+    assert m["id"] == "v2_new" and m["accuracy"] == 0.9
+    assert m["refinement"]["id"] == "v2b_a" and m["refinement"]["experimental"] is True
+    write_run("v2_newest", "single_image", "2026-06-01T00:00:00+00:00")
+    m = api.get("/api/models/latest").json()["model"]
+    assert m["id"] == "v2_newest" and m["refinement"] is None
+    import shutil
+    for d in runs.iterdir():
+        shutil.rmtree(d)
+    assert api.get("/api/models/latest").json() == {"model": None}
 
 
 def test_bad_inputs_rejected(api):
-    assert api.post("/api/jobs", json=body(model="ghost")).status_code == 422
-    assert api.post("/api/jobs", json=body(model=None)).status_code == 422
     assert api.post("/api/jobs", json=body(profile="ghost")).status_code == 422
     assert api.post("/api/jobs", json=body(start="2020-05", end="2020-03", every_months=1)).status_code == 422
     assert api.post("/api/jobs", json=body(start="2099-01", end="2099-02", every_months=1)).status_code == 422

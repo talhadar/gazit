@@ -110,18 +110,12 @@
 
     <section class="block" id="run-block" style="--i:3">
       <h2><span class="num">04</span> Model &amp; access</h2>
-      <label class="field first">
-        <span>Land-cover model</span>
-        <select id="in-model" aria-describedby="model-info"></select>
-        <small id="model-info" class="mono"></small>
-      </label>
-      <label class="check refine" id="refine-row">
-        <input type="checkbox" id="in-refine" disabled>
-        <span>
-          Building refinement <em class="tag-exp">experimental</em>
-          <small id="refine-info" class="mono"></small>
-        </span>
-      </label>
+      <div class="model-line" id="model-line" aria-live="polite">
+        <span class="model-label">Land-cover model</span>
+        <strong class="mono" id="model-id"></strong>
+        <small class="mono" id="model-info"></small>
+        <small class="mono" id="refine-info"></small>
+      </div>
       <label class="check" id="keep-row">
         <input type="checkbox" id="in-keep">
         <span>

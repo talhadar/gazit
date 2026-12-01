@@ -478,7 +478,7 @@
     if (!p || $("plan-block").classList.contains("stale")) return "";
     if (p.summary.composites === 0) return "Nothing to build: every month is in the future.";
     if (p.needs_confirmation && !$("in-confirm").checked) return "Confirm the large plan first.";
-    if (!$("in-model").value) return "No trained model found in the runs folder.";
+    if (!latestModel) return "No trained model found in the runs folder.";
     if (p.summary.to_build > 0 && state.cred && state.cred.state === "bad") return "Fix the credentials first.";
     if (p.summary.to_build > 0 && state.cred && state.cred.state === "busy") return "Checking credentials…";
     return null;   // null = allowed
@@ -495,8 +495,7 @@
     try {
       const job = await postJSON("/api/jobs", {
         aoi: state.aoi, end: endValue(), every_months: everyMonths(),
-        name: $("in-name").value.trim() || null, model: $("in-model").value,
-        refine: $("in-refine").checked && !$("in-refine").disabled,
+        name: $("in-name").value.trim() || null,
         keep_composites: $("in-keep").checked,
         profile: $("in-profile").value || null, confirmed: $("in-confirm").checked,
         output_dir: outputDirValue(),
@@ -713,35 +712,24 @@
 
   // ------------------------------------------------------------------ model + credentials
   const fmtPct = (v) => (v == null ? "n/a" : `${(v * 100).toFixed(1)}%`);
-  let models = [];
+  let latestModel = null;       // what the server will pin for a new job; the form only displays it
 
   function renderModelInfo() {
-    const m = models.find((x) => x.id === $("in-model").value);
-    $("model-info").textContent = m ? `trained ${m.created.slice(0, 10)} · accuracy ${fmtPct(m.accuracy)} · macro-F1 ${fmtPct(m.macro_f1)}` : "";
+    const m = latestModel;
+    const line = $("model-line");
+    line.classList.toggle("none", !m);
+    $("model-id").textContent = m ? m.id : "No trained model found";
+    $("model-info").textContent = m ? `accuracy ${fmtPct(m.accuracy)}` : "";
     const r = m && m.refinement;
-    const cb = $("in-refine");
-    cb.disabled = !r;
-    if (!r) cb.checked = false;       // never carry an opt-in over to a model it does not fit
-    $("refine-row").classList.toggle("off", !r);
-    $("refine-info").textContent = r
-      ? `adds building + other human-made · accuracy ${fmtPct(r.accuracy)}, macro-F1 ${fmtPct(r.macro_f1)}${r.passed_gate ? "" : ` (below the ${fmtPct(r.gate_macro_f1)} target)`}`
-      : "No refinement run names this model as its parent.";
+    $("refine-info").textContent = !m ? "" : r ? `refined with ${r.id} (experimental)` : "no refinement available";
   }
 
   async function loadModels() {
     try {
-      models = (await (await fetch("/api/models")).json()).models;
-    } catch (_) { models = []; }
-    const sel = $("in-model");
-    sel.replaceChildren(...models.map((m, i) => {
-      const o = el("option", "", `${m.id}${i === 0 ? "  · newest" : ""}`);
-      o.value = m.id; return o;
-    }));
-    if (!models.length) { const o = el("option", "", "no trained models found"); o.value = ""; sel.appendChild(o); }
-    sel.disabled = !models.length;
+      latestModel = (await (await fetch("/api/models/latest")).json()).model || null;
+    } catch (_) { latestModel = null; }
     renderModelInfo(); updateStart();
   }
-  $("in-model").addEventListener("change", () => { renderModelInfo(); updateStart(); });
 
   function setCred(stateName, text) {
     state.cred = { state: stateName };

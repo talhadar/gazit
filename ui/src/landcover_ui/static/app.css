@@ -232,10 +232,10 @@ select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px
 select:disabled { opacity: .45; cursor: not-allowed; }
 .field.first { margin-top: 0; }
 
-.check.refine { margin-top: 14px; padding: 11px 13px; border: 1px dashed color-mix(in srgb, var(--redundant) 45%, transparent); border-radius: 12px; align-items: flex-start; transition: opacity .15s; }
-.check.refine small { display: block; margin-top: 4px; color: var(--ink-2); line-height: 1.45; }
-.check.refine.off { opacity: .55; cursor: not-allowed; }
-.tag-exp { font: 600 9.5px var(--mono); font-style: normal; letter-spacing: .12em; text-transform: uppercase; padding: 2px 7px; margin-left: 4px; border-radius: 999px; color: var(--redundant); background: var(--warn-bg); box-shadow: 0 0 0 1px color-mix(in srgb, var(--redundant) 50%, transparent) inset; vertical-align: 1px; }
+.model-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 11px 13px; border: 1px solid var(--rule); border-radius: 12px; }
+.model-line .model-label { flex-basis: 100%; font-size: .78em; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); }
+.model-line small { color: var(--ink-2); }
+.model-line.none strong { color: var(--redundant); }
 
 .cred { display: flex; gap: 9px; align-items: center; margin: 10px 0 0; padding: 8px 12px; border-radius: 10px; font: 12px/1.35 var(--mono); background: var(--field); border: 1px solid var(--rule); }
 .cred i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-2); }
