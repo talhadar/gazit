@@ -1,0 +1,118 @@
+{
+  "baseline": "v2_20261110T071335_14aeb84c",
+  "mean_accuracy": {
+    "before": 0.8641,
+    "after": 0.8987,
+    "delta": 0.0346
+  },
+  "mean_macro_f1": {
+    "before": 0.858,
+    "after": 0.8889,
+    "delta": 0.0309
+  },
+  "per_class_f1": {
+    "before": [
+      0.9549,
+      0.8225,
+      0.835,
+      0.8195
+    ],
+    "after": [
+      0.9876,
+      0.8599,
+      0.8526,
+      0.8555
+    ]
+  },
+  "per_tile_macro_f1": {
+    "36QVL": {
+      "before": 0.8455,
+      "after": 0.837,
+      "delta": -0.0085
+    },
+    "36RUV": {
+      "before": 0.8298,
+      "after": 0.8719,
+      "delta": 0.0421
+    },
+    "36RYV": {
+      "before": 0.9146,
+      "after": 0.9272,
+      "delta": 0.0126
+    },
+    "36SXA": {
+      "before": 0.8904,
+      "after": 0.8674,
+      "delta": -0.023
+    },
+    "36SYC": {
+      "before": 0.8768,
+      "after": 0.9085,
+      "delta": 0.0317
+    },
+    "37RBM": {
+      "before": 0.8947,
+      "after": 0.9637,
+      "delta": 0.069
+    },
+    "37SEA": {
+      "before": 0.8469,
+      "after": 0.8894,
+      "delta": 0.0425
+    },
+    "38PMB": {
+      "before": 0.8005,
+      "after": 0.7894,
+      "delta": -0.0111
+    },
+    "38RPN": {
+      "before": 0.9215,
+      "after": 0.9636,
+      "delta": 0.0421
+    },
+    "38RPV": {
+      "before": 0.8546,
+      "after": 0.8814,
+      "delta": 0.0268
+    },
+    "38SMB": {
+      "before": 0.8805,
+      "after": 0.9164,
+      "delta": 0.0359
+    },
+    "39SUB": {
+      "before": 0.7012,
+      "after": 0.8356,
+      "delta": 0.1344
+    },
+    "40QFM": {
+      "before": 0.8966,
+      "after": 0.9045,
+      "delta": 0.0079
+    }
+  },
+  "acceptance": {
+    "agri_precision": {
+      "before": 0.8203,
+      "after": 0.8578,
+      "delta": 0.0375,
+      "threshold": 0.05,
+      "pass": false
+    },
+    "agri_recall": {
+      "before": 0.8319,
+      "after": 0.8832,
+      "delta": 0.0513,
+      "threshold": -0.02,
+      "pass": true
+    },
+    "macro_f1": {
+      "before": 0.858,
+      "after": 0.8889,
+      "delta": 0.0309,
+      "threshold": 0.0,
+      "pass": true
+    },
+    "pass": false
+  }
+}

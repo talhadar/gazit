@@ -55,11 +55,11 @@ def load_meta(classmap: "str | Path", sidecar: "str | Path | None" = None) -> Cl
         sc = ref.sibling(stem.removesuffix("_class") + ".json")
     if sidecar and not sc.exists():
         raise FileNotFoundError(f"class map metadata not found: {sidecar}")
-    if not sc.exists():
-        log.warning("no %s next to the class map; assuming the default codes %s", sc.name, DEFAULT_CLASSES)
-        names, nodata, built = dict(DEFAULT_CLASSES), 255, None
+    raw = sc.read_json() if sc.exists() else {}
+    if "classes" not in raw:  # no sidecar, or one without codes (e.g. a seasonal run's older <anchor>.json)
+        log.warning("no class codes in %s next to the class map; assuming the default codes %s", sc.name, DEFAULT_CLASSES)
+        names, nodata, built = dict(DEFAULT_CLASSES), int(raw.get("nodata", 255)), raw.get("builtup_codes")
     else:
-        raw = sc.read_json()
         names = {int(k): v for k, v in raw["classes"].items()}
         nodata, built = int(raw.get("nodata", 255)), raw.get("builtup_codes")
     if AGRI_NAME not in names.values():

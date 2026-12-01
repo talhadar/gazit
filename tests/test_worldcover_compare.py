@@ -77,6 +77,12 @@ def test_missing_sidecar_falls_back_to_defaults(tmp_path):
         load_meta(tmp_path / "x_class.tif", tmp_path / "nope.json")
 
 
+def test_sidecar_without_classes_falls_back_to_defaults(tmp_path):
+    _write(tmp_path / "x_class.tif", np.zeros((2, 2), np.uint8))
+    (tmp_path / "x.json").write_text('{"model_kind": "seasonal"}')
+    assert load_meta(tmp_path / "x_class.tif").names[1] == "agricultural"
+
+
 def test_run_reads_two_cells_and_writes_reports(tmp_path, wc_cells):
     m = _map(tmp_path)
     out = tmp_path / "out"

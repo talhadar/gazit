@@ -142,6 +142,7 @@ def predict_seasonal(image: Path, lags: list[Path], cfg: Config, run: Ref, manif
     if confidence:
         _write_cog(conf_p, confidence_from_proba(prob, confidence, nodata), profile)
     meta_p.write_json({"model_kind": "seasonal", "run": run_id(run), "anchor": image.name, "month": month,
+                       "classes": {str(c): n for c, n in cfg.classes.names.items()}, "nodata": nodata,
                        "lag_offsets": offsets, "lag_images": [x.name for x in lags], "lag_months": lag_months,
                        "window": list(window) if window else None,
                        "created": datetime.now(timezone.utc).isoformat()}, indent=2)

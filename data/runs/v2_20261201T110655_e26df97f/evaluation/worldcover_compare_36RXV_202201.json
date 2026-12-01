@@ -1,0 +1,241 @@
+{
+  "candidate": {
+    "valid_pixels": 16312007,
+    "map_agricultural_share": 0.3066435049960437,
+    "map_builtup_share": 0.13976998661170265,
+    "worldcover_agricultural_reference_share": 0.41015302408832954,
+    "by_worldcover": {
+      "10 tree": {
+        "pixels": 1327768,
+        "shares": {
+          "water": 0.0006755698284640088,
+          "agricultural": 0.4983106988570292,
+          "human_made": 0.2972597622476216,
+          "other": 0.20375396906688517
+        }
+      },
+      "20 shrub": {
+        "pixels": 850173,
+        "shares": {
+          "water": 0.0002846479481234996,
+          "agricultural": 0.21773686061542769,
+          "human_made": 0.14378838189403803,
+          "other": 0.6381901095424107
+        }
+      },
+      "30 grass": {
+        "pixels": 1058859,
+        "shares": {
+          "water": 0.00010955188556738905,
+          "agricultural": 0.09429300785090367,
+          "human_made": 0.04201975900474001,
+          "other": 0.863577681258789
+        }
+      },
+      "40 cropland": {
+        "pixels": 5362651,
+        "shares": {
+          "water": 2.759829047238017e-05,
+          "agricultural": 0.7213762372378885,
+          "human_made": 0.022849706236710163,
+          "other": 0.255746458234929
+        }
+      },
+      "50 built": {
+        "pixels": 1739501,
+        "shares": {
+          "water": 0.00042828374344136625,
+          "agricultural": 0.05008620288232085,
+          "human_made": 0.8463352421182856,
+          "other": 0.10315027125595214
+        }
+      },
+      "60 bare": {
+        "pixels": 747177,
+        "shares": {
+          "water": 0.0022672004090061658,
+          "agricultural": 0.12926388258739227,
+          "human_made": 0.16113986378060352,
+          "other": 0.707329053222998
+        }
+      },
+      "80 water": {
+        "pixels": 5223829,
+        "shares": {
+          "water": 0.9985045452291796,
+          "agricultural": 0.00026053685907406234,
+          "human_made": 0.0006374634391745978,
+          "other": 0.0005974544725717477
+        }
+      },
+      "90 wetland": {
+        "pixels": 2049,
+        "shares": {
+          "water": 0.06637384089799903,
+          "agricultural": 0.8857979502196194,
+          "human_made": 0.016105417276720352,
+          "other": 0.0317227916056613
+        }
+      }
+    },
+    "agricultural_reference": {
+      "pixels": 6690419,
+      "shares": {
+        "water": 0.00015619350596726453,
+        "agricultural": 0.6771070690789321,
+        "human_made": 0.07730861101524433,
+        "other": 0.24542812639985628
+      }
+    },
+    "headline": {
+      "shrub_to_agricultural": 0.21773686061542769,
+      "grass_to_agricultural": 0.09429300785090367,
+      "bare_to_agricultural": 0.12926388258739227,
+      "built_to_agricultural": 0.05008620288232085
+    },
+    "classes": {
+      "0": "water",
+      "1": "agricultural",
+      "2": "human_made",
+      "3": "other"
+    },
+    "builtup_codes": [
+      2
+    ],
+    "classmap": "data/predictions/v2_20261201T110655_e26df97f/seasonal/36RXV_202201_class.tif"
+  },
+  "baseline": {
+    "valid_pixels": 16312007,
+    "map_agricultural_share": 0.39863003982281275,
+    "map_builtup_share": 0.1492151149763484,
+    "worldcover_agricultural_reference_share": 0.41015302408832954,
+    "by_worldcover": {
+      "10 tree": {
+        "pixels": 1327768,
+        "shares": {
+          "water": 0.0014272071626970978,
+          "agricultural": 0.6986664839038145,
+          "human_made": 0.19867853420175813,
+          "other": 0.10122777473173024
+        }
+      },
+      "20 shrub": {
+        "pixels": 850173,
+        "shares": {
+          "water": 0.0025171347478689632,
+          "agricultural": 0.43266488114771934,
+          "human_made": 0.18866865920230352,
+          "other": 0.3761493249021082
+        }
+      },
+      "30 grass": {
+        "pixels": 1058859,
+        "shares": {
+          "water": 0.0013882868257246717,
+          "agricultural": 0.30777468954790016,
+          "human_made": 0.08941606011754162,
+          "other": 0.6014209635088336
+        }
+      },
+      "40 cropland": {
+        "pixels": 5362651,
+        "shares": {
+          "water": 0.0005939226699630463,
+          "agricultural": 0.8281146768641107,
+          "human_made": 0.036440372494872406,
+          "other": 0.13485102797105386
+        }
+      },
+      "50 built": {
+        "pixels": 1739501,
+        "shares": {
+          "water": 0.001998849095229034,
+          "agricultural": 0.11579067790130618,
+          "human_made": 0.8486238294775341,
+          "other": 0.033586643525930715
+        }
+      },
+      "60 bare": {
+        "pixels": 747177,
+        "shares": {
+          "water": 0.011894102736031757,
+          "agricultural": 0.31485176872414433,
+          "human_made": 0.320733909100521,
+          "other": 0.3525202194393029
+        }
+      },
+      "80 water": {
+        "pixels": 5223829,
+        "shares": {
+          "water": 0.9986109805661709,
+          "agricultural": 0.0003357690307243978,
+          "human_made": 0.0007304986438108904,
+          "other": 0.0003227517592938054
+        }
+      },
+      "90 wetland": {
+        "pixels": 2049,
+        "shares": {
+          "water": 0.07613469985358712,
+          "agricultural": 0.8526110297706199,
+          "human_made": 0.02879453391898487,
+          "other": 0.0424597364568082
+        }
+      }
+    },
+    "agricultural_reference": {
+      "pixels": 6690419,
+      "shares": {
+        "water": 0.0007592947467116783,
+        "agricultural": 0.8024246314020094,
+        "human_made": 0.06863785362321852,
+        "other": 0.12817822022806044
+      }
+    },
+    "headline": {
+      "shrub_to_agricultural": 0.43266488114771934,
+      "grass_to_agricultural": 0.30777468954790016,
+      "bare_to_agricultural": 0.31485176872414433,
+      "built_to_agricultural": 0.11579067790130618
+    },
+    "classes": {
+      "0": "water",
+      "1": "agricultural",
+      "2": "human_made",
+      "3": "other"
+    },
+    "builtup_codes": [
+      2
+    ],
+    "classmap": "data/predictions/v2_20261110T071335_14aeb84c/single/36RXV_202201_class.tif"
+  },
+  "diff": {
+    "headline": {
+      "shrub_to_agricultural": {
+        "baseline": 0.43266488114771934,
+        "candidate": 0.21773686061542769,
+        "change": -0.21492802053229165
+      },
+      "grass_to_agricultural": {
+        "baseline": 0.30777468954790016,
+        "candidate": 0.09429300785090367,
+        "change": -0.2134816816969965
+      },
+      "bare_to_agricultural": {
+        "baseline": 0.31485176872414433,
+        "candidate": 0.12926388258739227,
+        "change": -0.18558788613675206
+      },
+      "built_to_agricultural": {
+        "baseline": 0.11579067790130618,
+        "candidate": 0.05008620288232085,
+        "change": -0.06570447501898533
+      }
+    },
+    "map_agricultural_share": {
+      "baseline": 0.39863003982281275,
+      "candidate": 0.3066435049960437,
+      "change": -0.09198653482676905
+    }
+  }
+}
