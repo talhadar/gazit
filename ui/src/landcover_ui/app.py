@@ -359,6 +359,17 @@ def create_app(services: Services | None = None) -> FastAPI:
         body = _json_body(await request.json())
         if "aoi" not in body:
             raise HTTPException(422, "missing 'aoi'")
+        # The server picks the model and pins it in the job record; any "model" / "refine" in the body is ignored.
+        found = latest_model()
+        if not found:
+            raise HTTPException(422, "No trained model found")
+        refinement = found["refinement"]
+        refine = bool(refinement)
+        model = {"id": found["id"], "run": found["run"], "config": str(model_config()),
+                 "classes": found["classes"]}
+        if refinement:
+            model.update(refine_run=refinement["run"], refine_id=refinement["id"],
+                         builtup_config=str(builtup_config()))
         aoi = parse_aoi(body["aoi"])
         plan = _plan_for(aoi, body)
         plan["date_from"], plan["date_to"] = plan["start"], plan["end"]
@@ -368,17 +379,6 @@ def create_app(services: Services | None = None) -> FastAPI:
         if summary["to_build"] > CONFIRM_ABOVE and not body.get("confirmed"):
             raise HTTPException(409, f"{summary['to_build']} composites to build is more than {CONFIRM_ABOVE}: "
                                      f"confirm first")
-
-        # The server picks the model and pins it in the job record; any "model" / "refine" in the body is ignored.
-        found = latest_model()
-        if not found:
-            raise HTTPException(422, "No trained model found")
-        refine = bool(found["refinement"])
-        model = {"id": found["id"], "run": found["run"], "config": str(model_config()),
-                 "classes": found["classes"]}
-        if refine:
-            model.update(refine_run=found["refinement"]["run"], refine_id=found["refinement"]["id"],
-                         builtup_config=str(builtup_config()))
 
         profile = body.get("profile") or None
         if profile is not None and profile not in list_profiles()["profiles"]:

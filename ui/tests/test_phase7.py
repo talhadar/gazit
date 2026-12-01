@@ -83,7 +83,7 @@ def api(tmp_path, monkeypatch, runs, creds_file):
 
 
 def body(**kw):
-    b = {"aoi": RECT, "start": "2020-03", "end": "2020-04", "every_months": 1, "name": "field", "model": "v2_new"}
+    b = {"aoi": RECT, "start": "2020-03", "end": "2020-04", "every_months": 1, "name": "field"}
     b.update(kw)
     return b
 
@@ -179,10 +179,7 @@ def test_job_pins_newest_model_and_refines_with_its_child_run(api):
 
 def test_submitted_model_and_refine_are_ignored(api):
     for kw in ({}, {"refine": True}, {"refine": False}, {"model": "ghost"}, {"model": None}):
-        b = body(profile="work", **kw)
-        if kw == {}:
-            b.pop("model")
-        r = api.post("/api/jobs", json=b)
+        r = api.post("/api/jobs", json=body(profile="work", **kw))
         assert r.status_code == 200, (kw, r.text)
         assert api.svc.store.load(r.json()["id"])["model"]["id"] == "v2_new"
 

@@ -725,10 +725,14 @@
   }
 
   async function loadModels() {
+    let failed = false;
     try {
-      latestModel = (await (await fetch("/api/models/latest")).json()).model || null;
-    } catch (_) { latestModel = null; }
+      const r = await fetch("/api/models/latest");
+      if (!r.ok) throw new Error(r.status);
+      latestModel = (await r.json()).model || null;
+    } catch (_) { latestModel = null; failed = true; }
     renderModelInfo(); updateStart();
+    if (failed) $("model-id").textContent = "Could not load the model";
   }
 
   function setCred(stateName, text) {
