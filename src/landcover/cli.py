@@ -29,6 +29,7 @@ SUBCOMMANDS = {
     "predict": "Run windowed inference on full tiles",
 }
 CHECK_HELP = "Check that the training, holdout and Gaza composites resolve through the storage layer"
+WC_HELP = "Compare a class map (single-image, seasonal or refined) with ESA WorldCover 2021, per WorldCover class"
 MOSAIC_HELP = "Plan or build polygon-cropped monthly mosaics of cached composites for an area of interest"
 
 
@@ -81,6 +82,14 @@ def build_parser() -> argparse.ArgumentParser:
                             help="earlier run (id or URI); writes comparison.json of before/after CV metrics")
     sp = sub.add_parser("check-composites", help=CHECK_HELP, description=CHECK_HELP)
     sp.add_argument("--config", "-c", type=Path, required=True, help="YAML config file")
+    sp.add_argument("--storage", type=Path, help="storage.yaml (default: $LANDCOVER_STORAGE)")
+    sp.add_argument("--verbose", "-v", action="store_true")
+    sp = sub.add_parser("worldcover-compare", help=WC_HELP, description=WC_HELP)
+    sp.add_argument("--classmap", required=True, help="class map COG (path or s3:// URI); its .json is read for the codes")
+    sp.add_argument("--baseline", help="a second class map to compare against (shows side-by-side shares and change)")
+    sp.add_argument("--classmap-json", help="metadata json of --classmap (default: next to the map)")
+    sp.add_argument("--baseline-json", help="metadata json of --baseline (default: next to the map)")
+    sp.add_argument("--out-dir", type=Path, required=True, help="folder for worldcover_compare.json and .md")
     sp.add_argument("--storage", type=Path, help="storage.yaml (default: $LANDCOVER_STORAGE)")
     sp.add_argument("--verbose", "-v", action="store_true")
     sp = sub.add_parser("mosaic", help=MOSAIC_HELP, description=MOSAIC_HELP)
@@ -272,6 +281,15 @@ def main(argv: list[str] | None = None) -> int:
     except StorageNotConfigured as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    if args.command == "worldcover-compare":
+        from .worldcover_compare import run as wc_run, to_markdown
+        try:
+            rep = wc_run(args.classmap, args.baseline, args.out_dir, args.classmap_json, args.baseline_json)
+        except (FileNotFoundError, ValueError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        print(to_markdown(rep["candidate"], rep.get("baseline")))
+        return 0
     try:
         cfg = load_config(args.config)
     except Exception as e:  # invalid or missing config

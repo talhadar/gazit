@@ -53,6 +53,21 @@ It confirms that the 52 phase composites (13 training tiles x the 4 months of th
 composites (3 tiles x 12 months) and the 24 Gaza composites (36RXV, 2021 and 2022) resolve, lists any that are
 missing, and exits 1 if there are any. The month-set assignment it uses is seeded by `sampling.seed` and balanced 5/4/4.
 
+**WorldCover comparison (`worldcover-compare`):** an out-of-sample check of any class map (single-image, seasonal or
+refined) against ESA WorldCover 2021:
+
+```
+landcover worldcover-compare --classmap Gaza_Strip_202201_class.tif [--baseline Gaza_Strip_202201_single_class.tif] --out-dir out/
+```
+
+Class codes are read from the map's sidecar `<name>.json` (`classes`, `nodata`, `builtup_codes`; codes 2, 4 and 5 count as
+built-up in refined maps); a plain map without one is read with the default codes 0-3 and a warning. WorldCover is read
+only over the map's extent (every 3 degree cell it touches) and resampled nearest-neighbour onto the map's grid. The
+report (`worldcover_compare.json` and `.md`, also printed) gives, per WorldCover class, the share of its pixels predicted
+as each project class, and the headline shrub / grass / bare / built-up -> agricultural shares. Cropland and tree count
+together as the agricultural reference (orchards are agricultural). With `--baseline` it shows both maps side by side and
+the change. On the Gaza 2020-01 map it gives shrub 54.6%, grass 56.7%, bare 18.8%, built 6.3%.
+
 **Class map store (`classmaps`):** finished months of `landcover mosaic --classify` are kept in a shared
 store so the same polygon, month and model is never classified twice. A `storage.yaml` that does not list
 `classmaps` resolves it to the `composites` backend under a `classmaps` path; an explicit entry wins (the example
