@@ -173,3 +173,16 @@ def test_failed_publish_leaves_no_temp_file(storage_yaml):
     with pytest.raises(OSError):
         cfg.ref("runs", "r1").write_text("y")  # a folder sits at the destination
     assert [r.key for r in cfg.ref("runs", "r1").list().objects] == ["r1/model.txt"]
+
+
+def test_classmaps_defaults_to_the_composites_backend_under_its_own_path(tmp_path):
+    arts = {k: "a" for k in KINDS if k != "classmaps"}
+    arts["composites"] = "b"
+    cfg = load_storage(_write(tmp_path, {"backends": _cfg()["backends"], "artifacts": arts}))
+    ref = cfg.ref("classmaps", "x/y.tif")
+    assert ref.uri == (tmp_path / "s" / "b" / "classmaps" / "x" / "y.tif").resolve().as_uri()
+
+
+def test_explicit_classmaps_entry_wins(tmp_path):
+    cfg = load_storage(_write(tmp_path, _cfg(classmaps={"backend": "b", "path": "maps"})))
+    assert cfg.ref("classmaps", "x.tif").uri == (tmp_path / "s" / "b" / "maps" / "x.tif").resolve().as_uri()

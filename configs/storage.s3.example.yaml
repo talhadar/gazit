@@ -29,6 +29,7 @@ artifacts:
   jobs: disk                     # per-kind mix: job folders stay on this machine
   overture: disk
   land: disk
+  classmaps: cloud             # finished class maps, reused across jobs (omit to follow `composites`)
 
 cache_root: ./.cache/landcover   # local cache of S3 reads (and raw band downloads)
 cache_max_gb: 50

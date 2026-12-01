@@ -76,3 +76,34 @@ def test_empty_plan_without_plan_flag_is_an_error(tmp_path, capsys):
     assert run_mosaic(args, None) == 2
     assert "nothing to build" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
+
+
+def test_reuse_and_publish_flags_reach_classify_month(tmp_path, monkeypatch):
+    from landcover import classify_month as cm
+    from landcover.cli import run_mosaic
+    seen = []
+
+    def fake(aoi, tiles, year, month, out_dir, name, predictor, **kw):
+        seen.append(kw)
+        out_dir.joinpath(f"{name}_{year}{month:02d}_quality.tif").write_bytes(b"x")
+        return cm.ClassifiedMonth(out_dir / "q.tif", out_dir / "c.tif", out_dir / "s.json", {})
+
+    monkeypatch.setattr(cm, "classify_month", fake)
+    monkeypatch.setattr(cm, "v2_predictor", lambda *a, **k: object())
+    area = tmp_path / "a.geojson"
+    area.write_text(json.dumps(AREA), encoding="utf-8")
+    base = ["mosaic", "-c", "u.yaml", "--area", str(area), "--from", "2024-01", "--to", "2024-01",
+            "--out-dir", str(tmp_path / "out"), "--classify", "--model-run", "runs/m1", "--model-config", "v2.yaml"]
+    for extra, reuse, publish in [([], True, True), (["--no-reuse"], False, True), (["--no-publish"], True, False)]:
+        run_mosaic(build_parser().parse_args(base + extra), None)
+        assert seen[-1]["model_run"] == "runs/m1" and seen[-1]["refine_run"] is None
+        assert (seen[-1]["reuse"], seen[-1]["publish"]) == (reuse, publish)
+
+
+def test_reuse_flags_need_classify(tmp_path, capsys):
+    from landcover.cli import run_mosaic
+    area = tmp_path / "a.geojson"
+    area.write_text(json.dumps(AREA), encoding="utf-8")
+    args = build_parser().parse_args(["mosaic", "-c", "u.yaml", "--area", str(area), "--to", "2024-01",
+                                      "--from", "2024-01", "--out-dir", str(tmp_path / "o"), "--no-reuse"])
+    assert run_mosaic(args, None) == 2 and "--classify" in capsys.readouterr().err

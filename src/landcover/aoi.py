@@ -5,6 +5,7 @@ Pure geometry/date logic with no network access. The tile grid is the committed
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -44,6 +45,16 @@ class Aoi:
 
     def geojson(self) -> dict:
         return {"type": "Feature", "properties": {}, "geometry": mapping(self.geometry)}
+
+
+def geometry_id(geom: BaseGeometry) -> str:
+    """Content hash of a (normalised WGS84) geometry: ring direction and start vertex do not change it.
+
+    Take it from the geometry ``parse_aoi`` returns. It ignores the area name and does no rounding, so
+    moving a single vertex gives a different id.
+    """
+    canon = json.dumps(mapping(shapely.normalize(geom)), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canon.encode()).hexdigest()[:16]
 
 
 _EPSG_RE = re.compile(r"(?:EPSG[:/]+(?:[\d.]+:)?:?|epsg\.io/)(\d+)\s*$", re.I)

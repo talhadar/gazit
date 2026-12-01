@@ -38,6 +38,17 @@ S3 and predictions local). Reads go through a local cache that is revalidated ag
 stage re-run with `--force` on another machine is picked up automatically. Path inputs (`--area`,
 `hand_labels.path`, `evaluation.test_set`, a `LANDCOVER_ESRI_URL` template) accept local paths or `s3://` URIs.
 
+**Class map store (`classmaps`):** finished months of `landcover mosaic --classify` are kept in a shared
+store so the same polygon, month and model is never classified twice. A `storage.yaml` that does not list
+`classmaps` resolves it to the `composites` backend under a `classmaps` path; an explicit entry wins (the example
+configs list it). Entries live at `<aoi hash>/v<CLASSMAP_VERSION>/<model key>/`, where the hash is a content hash of
+the exact polygon (ring direction and start vertex do not matter, the area name does not count), and the model key is the
+stage-1 run id, or `<stage-1>__<refine>` for refined runs. Each area folder also holds `aoi.geojson`. A month is
+complete only when its `YYYYMM.stats.json` exists (it is written last, every file atomically), so a crash never
+leaves a reusable half-map. There is no eviction: delete an area's or model's folder by hand to purge it. Bump
+`CLASSMAP_VERSION` (in `classify_month.py`) on any change that affects output pixels; old entries are then
+simply never matched. Maps from before the store existed are not imported.
+
 **Run ids** are claimed atomically with a put-if-absent marker object (`<run>/.claim`), so concurrent
 trainings never share a run (collisions get a `_1`, `_2`, ... suffix). The storage backend must support
 conditional writes; allocation fails loudly otherwise. A run's `manifest.json` is written last, and
@@ -169,6 +180,22 @@ WorldCover/Esri agreement), and model vs. WorldCover/Esri comparison.
 - `no composite for <tile>; run composite first`: `labels` needs at least one composite for the grid.
 - `features do not match model manifest`: the config's `features.groups` differs from the run's; use the config the run was trained with.
 - `held-out tiles present in training samples`: `sample` was run with held-out tiles; re-run it on the training tiles only.
+
+## Classifying months and the class map store
+
+```bash
+uv run landcover mosaic -c configs/v1.yaml --area my_area.geojson --to 2026-10 --name my_area \
+    --classify --model-run <RUN> --model-config configs/v2.yaml [--refine-run <RUN> --builtup-config ...]
+```
+
+With `--classify`, each month is first looked up in the class map store (see **Locations** above) under the
+exact `--model-run` / `--refine-run` given. A hit copies the files into the results folder as
+`<name>_YYYYMM_*` without mosaicking or predicting, and the log names the store entry; a miss classifies as
+usual and publishes the cropped class map, quality raster, stats (and refined-class manifest) to the store.
+
+- `--no-reuse`: skip the lookup, always classify, and overwrite the store entry (also repairs a bad entry).
+- `--no-publish`: still reuse from the store, but never write to it. The UI job runner passes it for months where
+  a tile had no scenes, so a partial map never lands in the store. Standalone runs publish by default.
 
 ## Area-of-interest plan (`mosaic --plan`)
 

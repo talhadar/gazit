@@ -28,6 +28,7 @@ class Fake:
         self.fail_mosaic = set(fail_mosaic)     # (year, month)
         self.bad_pct = bad_pct or {}            # (year, month) -> pct_fallback
         self.calls = []
+        self.mosaic_args = []
         self.out_dirs = []
         self.block = None                       # optional Event a step waits on (or until cancelled)
 
@@ -60,6 +61,7 @@ class Fake:
             return 0
         year, month = map(int, opt["--from"].split("-"))
         self.calls.append(("mosaic", year, month))
+        self.mosaic_args.append(args)
         if (year, month) in self.fail_mosaic:
             return 1
         self.out_dirs.append(opt["--out-dir"])
@@ -678,3 +680,11 @@ def test_cleanup_log_says_evicted_for_s3_composites(env):
     job = runner.run_job(new_job(store)["id"])
     log = (store.folder(job["id"]).local_path() / "job.log").read_text()
     assert "cleanup 2024-01: evicted 2 cached copy(ies) (S3 objects kept), freed 4 MB" in log
+
+
+def test_month_with_a_no_scenes_tile_is_mosaicked_with_no_publish(env):
+    store, build = env
+    fake, runner = build(no_scenes={("36RVV", 2024, 2)})
+    runner.run_job(new_job(store)["id"])
+    flags = {int(a[a.index("--from") + 1][-2:]): "--no-publish" in a for a in fake.mosaic_args}
+    assert flags == {1: False, 2: True, 3: False}

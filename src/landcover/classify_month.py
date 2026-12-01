@@ -24,6 +24,7 @@ import rasterio
 from rasterio.windows import Window
 from shapely.geometry.base import BaseGeometry
 
+from . import classmap_store
 from .aoi import GridTile, target_epsg
 from .composite_core import QUALITY_NODATA
 from .mosaic import mosaic_month, polygon_mask, project_geometry, target_grid
@@ -33,6 +34,9 @@ from .predict import _write_cog as _write_class_cog
 log = logging.getLogger("landcover.classify_month")
 
 DAY_BAND, QUALITY_BAND = 6, 7  # 1-based bands of the buffered image
+# Version of the class map store key. Bump it on ANY change that affects the output pixels (buffer, mosaic,
+# crop, compositing, class remapping): old entries are then orphaned, never reused.
+CLASSMAP_VERSION = 1
 PREDICT_BUFFER_PX = 16  # the model's feature halo (15 px) plus one pixel of margin
 # A predictor takes (buffered image, month, work dir) and returns the class map it wrote (+ optional manifest).
 Predictor = Callable[[Path, int, Path], Path]
@@ -49,6 +53,7 @@ class ClassifiedMonth:
     stats_path: Path
     stats: dict
     class_manifest: Path | None = None
+    reused: bool = False  # copied from the class map store instead of classified
 
 
 def v2_predictor(model_run: "str | Path", v2_config: Path, *, refine_run: "str | Path | None" = None,
@@ -140,14 +145,33 @@ def crop_to_polygon(aoi: BaseGeometry, image: Path, class_map: Path, out_quality
 
 def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: int, out_dir: Path, name: str,
                    predictor: Predictor, *, composite_for=composite_path,
-                   buffer_px: int = PREDICT_BUFFER_PX) -> ClassifiedMonth:
+                   buffer_px: int = PREDICT_BUFFER_PX, model_run: "str | Path | None" = None,
+                   refine_run: "str | Path | None" = None, reuse: bool = True,
+                   publish: bool = True) -> ClassifiedMonth:
     """Mosaic (buffered, unmasked), predict, then crop both outputs to the polygon.
 
     Writes ``<name>_YYYYMM_quality.tif``, ``<name>_YYYYMM_class.tif`` and ``<name>_YYYYMM.stats.json`` into ``out_dir``;
     the buffered intermediates live in ``out_dir/work`` and are removed afterwards.
+
+    With ``model_run`` (and ``refine_run``) the class map store is used: a finished month for the same polygon,
+    ``CLASSMAP_VERSION`` and model is copied into ``out_dir`` instead of classified (``reuse=False`` skips that
+    lookup), and a freshly classified month is published to it (``publish=False`` never writes the store, e.g.
+    for a partial month).
     """
     out_dir = Path(out_dir)
     stem = f"{name}_{year}{month:02d}"
+    entry = (classmap_store.entry_ref(aoi, model_run, refine_run, CLASSMAP_VERSION)
+             if model_run is not None else None)
+    if entry is not None and reuse and classmap_store.is_complete(entry, year, month):
+        try:
+            copied = {p.name: p for p in classmap_store.copy_entry(entry, year, month, out_dir, name)}
+        except FileNotFoundError as e:     # stats without its rasters (purged by hand): treat as a miss
+            log.warning("%s: ignoring damaged store entry (%s)", stem, e)
+        else:
+            stats_path = copied[f"{stem}.stats.json"]
+            log.info("%s: reused class map from %s", stem, entry)
+            return ClassifiedMonth(copied[f"{stem}_quality.tif"], copied[f"{stem}_class.tif"], stats_path,
+                                   json.loads(stats_path.read_text()), copied.get(f"{stem}_class.json"), reused=True)
     work = out_dir / "work" / stem
     work.mkdir(parents=True, exist_ok=True)
     buffered = mosaic_month(aoi, tiles, year, month, work / f"{stem}.tif", mask=False, buffer_px=buffer_px,
@@ -170,6 +194,10 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
     stats = dict(buffered.stats, width=w, height=h, buffer_px=0, masked=True, classified=True)
     stats_path = out_dir / f"{stem}.stats.json"
     stats_path.write_text(json.dumps(stats, indent=1))
+    if entry is not None and publish:
+        classmap_store.publish(entry, aoi, year, month,
+                               [final_quality, final_class, stats_path] + ([manifest] if manifest else []))
+        log.info("%s: published to %s", stem, entry)
     shutil.rmtree(work, ignore_errors=True)
     if work.parent.exists() and not any(work.parent.iterdir()):
         work.parent.rmdir()

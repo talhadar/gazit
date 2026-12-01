@@ -20,6 +20,7 @@ artifacts:
   jobs: disk
   overture: disk
   land: disk
+  classmaps: disk              # finished class maps, reused across jobs (omit to follow `composites`)
 
 cache_root: ./.cache/landcover   # raw band downloads and render/count caches (always local)
 cache_max_gb: 50

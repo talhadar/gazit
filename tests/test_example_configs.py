@@ -19,3 +19,9 @@ def test_env_example_lists_both_credential_sets():
     for var in ("CDSE_S3_ACCESS_KEY", "CDSE_S3_SECRET_KEY", "LANDCOVER_S3_ACCESS_KEY",
                 "LANDCOVER_S3_SECRET_KEY", "LANDCOVER_STORAGE"):
         assert var in text
+
+
+@pytest.mark.parametrize("name", ["storage.local.example.yaml", "storage.s3.example.yaml", "storage.minio.yaml"])
+def test_example_storage_configs_list_classmaps_explicitly(name):
+    import yaml
+    assert "classmaps" in yaml.safe_load((CONFIGS / name).read_text())["artifacts"]

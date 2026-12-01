@@ -472,7 +472,7 @@ class JobRunner:
             argv += ["--profile", job["profile"]]
         return argv
 
-    def mosaic_argv(self, job: dict, year: int, month: int) -> list:
+    def mosaic_argv(self, job: dict, year: int, month: int, *, publish: bool = True) -> list:
         folder = self.store.folder(job["id"])
         ym = f"{year}-{month:02d}"
         argv = self._cli("mosaic", "--config", job["config"], "--area", location_arg(folder / "aoi.geojson"),
@@ -485,6 +485,8 @@ class JobRunner:
                 argv += ["--refine-run", model["refine_run"]]
                 if model.get("builtup_config"):
                     argv += ["--builtup-config", model["builtup_config"]]
+            if not publish:     # a partial month (a tile had no scenes) must never become a class map store entry
+                argv.append("--no-publish")
         return argv
 
     def _cleanup(self, job: dict, year: int, month: int) -> None:
@@ -546,7 +548,8 @@ class JobRunner:
         year, month = m["year"], m["month"]
         tag = f"{year}-{month:02d}"
         missing = [t for t, s in m["tiles"].items() if s == "no_scenes"]
-        rc = self._step(job, f"mosaic {tag}", self.mosaic_argv(job, year, month), prefix=f"cls {tag}")
+        rc = self._step(job, f"mosaic {tag}", self.mosaic_argv(job, year, month, publish=not missing),
+                        prefix=f"cls {tag}")
         if self.cancel_event.is_set():
             return
         if rc != 0:

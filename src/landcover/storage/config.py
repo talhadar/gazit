@@ -19,7 +19,9 @@ STORAGE_ENV = "LANDCOVER_STORAGE"
 
 #: Artifact kinds that can be placed independently. (Raw downloads and caches are always local.)
 KINDS = ("scenes", "composites", "labels", "samples", "v2_samples", "runs",
-         "predictions", "jobs", "overture", "land")
+         "predictions", "jobs", "overture", "land", "classmaps")
+#: Kinds a configuration may leave out: they resolve to another kind's backend, under their own path.
+DEFAULTED_KINDS = {"classmaps": "composites"}
 
 
 class StorageNotConfigured(RuntimeError):
@@ -111,6 +113,9 @@ class StorageConfig(_Strict):
         unknown = sorted(set(self.artifacts) - set(KINDS))
         if unknown:
             raise ValueError(f"unknown artifact kinds {unknown}; known: {list(KINDS)}")
+        for kind, like in DEFAULTED_KINDS.items():
+            if kind not in self.artifacts and like in self.artifacts:
+                self.artifacts[kind] = ArtifactSpec(backend=self.artifacts[like].backend, path=kind)
         missing = [k for k in KINDS if k not in self.artifacts]
         if missing:
             raise ValueError(f"artifact kinds not configured: {missing}")

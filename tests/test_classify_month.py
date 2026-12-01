@@ -7,6 +7,8 @@ from rasterio.crs import CRS
 from rasterio.transform import Affine
 from shapely.geometry import Polygon, box
 
+from landcover import classify_month as cm
+from landcover import classmap_store as store
 from landcover.aoi import GridTile
 from landcover.classify_month import ClassifyError, PREDICT_BUFFER_PX, classify_month, crop_to_polygon
 from landcover.composite_io import _write_cog
@@ -129,3 +131,112 @@ def test_refined_manifest_is_copied_with_new_name(tmp_path):
                          refined, composite_for=lambda t, y, m: comp)
     meta = json.loads(res.class_manifest.read_text())
     assert meta["classes"] == {"4": "building"} and meta["class_map"] == res.class_map.name
+
+
+# --------------------------------------------------------------------------- class map store
+
+TILES = [GridTile("A", EPSG, box(33, 31, 34, 32))]
+
+
+def _no_composites(t, y, m):
+    raise AssertionError("a reused month must not be mosaicked")
+
+
+@pytest.fixture
+def stored(tmp_path):
+    """A first, classifying call for model ``m1`` (publishes to the store)."""
+    comp = write_tile(tmp_path)
+    calls = []
+    first = classify_month(AOI, TILES, YEAR, MONTH, tmp_path / "job1", "aoi", fake_predictor(calls),
+                           composite_for=lambda t, y, m: comp, model_run="m1")
+    return first, calls, comp, tmp_path
+
+
+def test_first_call_classifies_and_publishes(stored):
+    first, calls, _, _ = stored
+    assert len(calls) == 1 and first.reused is False
+    entry = store.entry_ref(AOI, "m1", None, cm.CLASSMAP_VERSION)
+    assert store.is_complete(entry, YEAR, MONTH)
+
+
+def test_second_call_copies_without_predicting_or_mosaicking(stored):
+    first, calls, _, tmp = stored
+    again = classify_month(AOI, TILES, YEAR, MONTH, tmp / "job2", "other", fake_predictor(calls),
+                           composite_for=_no_composites, model_run="m1")
+    assert len(calls) == 1 and again.reused is True
+    assert again.class_map == tmp / "job2" / "other_202403_class.tif"
+    assert again.class_map.read_bytes() == first.class_map.read_bytes()
+    assert again.quality.read_bytes() == first.quality.read_bytes()
+    assert again.stats == first.stats and again.stats_path.exists()
+
+
+def test_a_different_model_run_or_refine_run_misses(stored):
+    _, calls, comp, tmp = stored
+    for i, kw in enumerate([{"model_run": "m2"}, {"model_run": "m1", "refine_run": "s2"}]):
+        res = classify_month(AOI, TILES, YEAR, MONTH, tmp / f"j{i}", "aoi", fake_predictor(calls),
+                             composite_for=lambda t, y, m: comp, **kw)
+        assert res.reused is False
+    assert len(calls) == 3
+
+
+def test_a_different_classmap_version_misses(stored, monkeypatch):
+    _, calls, comp, tmp = stored
+    monkeypatch.setattr(cm, "CLASSMAP_VERSION", cm.CLASSMAP_VERSION + 1)
+    res = classify_month(AOI, TILES, YEAR, MONTH, tmp / "j", "aoi", fake_predictor(calls),
+                         composite_for=lambda t, y, m: comp, model_run="m1")
+    assert res.reused is False and len(calls) == 2
+
+
+def test_no_reuse_classifies_again_and_overwrites_the_entry(stored):
+    first, calls, comp, tmp = stored
+    entry = store.entry_ref(AOI, "m1", None, cm.CLASSMAP_VERSION)
+    stale = entry / "202403_class.tif"
+    with stale.write() as p:
+        p.write_bytes(b"stale")
+    res = classify_month(AOI, TILES, YEAR, MONTH, tmp / "j", "aoi", fake_predictor(calls),
+                         composite_for=lambda t, y, m: comp, model_run="m1", reuse=False)
+    assert res.reused is False and len(calls) == 2
+    with stale.read() as p:
+        assert p.read_bytes() == res.class_map.read_bytes()
+
+
+def test_no_publish_never_writes_the_store_but_still_reuses(tmp_path):
+    comp = write_tile(tmp_path)
+    calls = []
+    res = classify_month(AOI, TILES, YEAR, MONTH, tmp_path / "j1", "aoi", fake_predictor(calls),
+                         composite_for=lambda t, y, m: comp, model_run="m1", publish=False)
+    assert res.reused is False and not store.is_complete(
+        store.entry_ref(AOI, "m1", None, cm.CLASSMAP_VERSION), YEAR, MONTH)
+    classify_month(AOI, TILES, YEAR, MONTH, tmp_path / "j2", "aoi", fake_predictor(calls),
+                   composite_for=lambda t, y, m: comp, model_run="m1")      # fills the entry
+    third = classify_month(AOI, TILES, YEAR, MONTH, tmp_path / "j3", "aoi", fake_predictor(calls),
+                           composite_for=_no_composites, model_run="m1", publish=False)
+    assert third.reused is True and len(calls) == 2
+
+
+def test_refined_manifest_is_published_and_reused(tmp_path):
+    comp = write_tile(tmp_path)
+    base = fake_predictor([])
+
+    def refined(image, month, out_dir):
+        p = base(image, month, out_dir)
+        r = p.with_name(p.name.replace("_class", "_refined_class"))
+        p.rename(r)
+        r.with_name(r.name.replace("_class.tif", ".json")).write_text(json.dumps({"classes": {"4": "building"}}))
+        return r
+
+    classify_month(AOI, TILES, YEAR, MONTH, tmp_path / "j1", "aoi", refined,
+                   composite_for=lambda t, y, m: comp, model_run="m1", refine_run="s2")
+    again = classify_month(AOI, TILES, YEAR, MONTH, tmp_path / "j2", "b", refined,
+                           composite_for=_no_composites, model_run="m1", refine_run="s2")
+    meta = json.loads(again.class_manifest.read_text())
+    assert again.reused and meta["classes"] == {"4": "building"} and meta["class_map"] == "b_202403_class.tif"
+
+
+def test_a_store_entry_missing_its_rasters_is_a_miss(stored):
+    _, calls, comp, tmp = stored
+    entry = store.entry_ref(AOI, "m1", None, cm.CLASSMAP_VERSION)
+    (entry / "202403_class.tif").delete()
+    res = classify_month(AOI, TILES, YEAR, MONTH, tmp / "j", "aoi", fake_predictor(calls),
+                         composite_for=lambda t, y, m: comp, model_run="m1")
+    assert res.reused is False and len(calls) == 2 and store.is_complete(entry, YEAR, MONTH)

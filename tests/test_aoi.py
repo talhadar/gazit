@@ -439,3 +439,30 @@ def test_build_plan_rejects_bad_cadence():
     aoi = parse_aoi({"type": "Feature", "geometry": poly(35.2, 31.2, 35.5, 31.5)})
     with pytest.raises(AoiError, match="1, 6, 12"):
         build_plan(aoi, "2024-06", 3, grid=grid())
+
+
+# --------------------------------------------------------------------------- geometry_id
+
+def _square(coords):
+    return {"type": "Polygon", "coordinates": [coords]}
+
+
+SQ = [[33.5, 31.5], [33.6, 31.5], [33.6, 31.6], [33.5, 31.6], [33.5, 31.5]]
+
+
+def test_geometry_id_ignores_ring_direction_and_start_vertex():
+    base = A.geometry_id(parse_aoi(_square(SQ)).geometry)
+    reversed_ = A.geometry_id(parse_aoi(_square(SQ[::-1])).geometry)
+    rotated = A.geometry_id(shape(_square(SQ[1:] + [SQ[1]])))  # same ring, other start vertex, no parse_aoi
+    assert base == reversed_ == rotated and len(base) == 16
+
+
+def test_geometry_id_changes_when_a_vertex_moves():
+    moved = [[33.5, 31.5], [33.6, 31.5], [33.6, 31.6001], [33.5, 31.6], [33.5, 31.5]]
+    assert A.geometry_id(parse_aoi(_square(moved)).geometry) != A.geometry_id(parse_aoi(_square(SQ)).geometry)
+
+
+def test_geometry_id_ignores_the_area_name():
+    named = {"type": "Feature", "properties": {"name": "field A"}, "geometry": _square(SQ)}
+    other = {"type": "Feature", "properties": {"name": "field B"}, "geometry": _square(SQ)}
+    assert A.geometry_id(parse_aoi(named).geometry) == A.geometry_id(parse_aoi(other).geometry)

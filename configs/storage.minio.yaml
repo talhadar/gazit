@@ -23,6 +23,7 @@ artifacts:
   jobs: cloud
   overture: disk
   land: disk
+  classmaps: cloud             # finished class maps, reused across jobs
 
 cache_root: ../data/.cache/landcover
 cache_max_gb: 50

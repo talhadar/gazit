@@ -276,3 +276,28 @@ def test_test_set_read_from_s3(tmp_path, monkeypatch, s3):
           "geometry": {"type": "Point", "coordinates": [30, 31]}}]}
     s3.put_object(Bucket=BUCKET, Key="inputs/test.geojson", Body=json.dumps(ts).encode())
     assert EV.load_test_polygons(f"s3://{BUCKET}/inputs/test.geojson", CFG)[0][1:] == (3, 0)
+
+
+def test_class_map_store_on_s3(tmp_path, monkeypatch, s3):
+    """Publish a classified month to the S3 store, then reuse it from a second results folder."""
+    from shapely.geometry import Polygon
+    from landcover import classify_month as cm
+    from landcover import classmap_store as store
+    use(monkeypatch, write_s3_yaml(tmp_path, "storage.yaml"))
+    aoi = Polygon([(33.50, 31.50), (33.53, 31.50), (33.50, 31.53)])
+    entry = store.entry_ref(aoi, "r1", "r2", cm.CLASSMAP_VERSION)
+    made = tmp_path / "made"
+    made.mkdir()
+    files = [made / "a_202403_class.tif", made / "a_202403_quality.tif", made / "a_202403.stats.json"]
+    for f, data in zip(files, (b"class", b"quality", b'{"pct_clean": 99.0}')):
+        f.write_bytes(data)
+    store.publish(entry, aoi, 2024, 3, files)
+    keys = {o["Key"] for o in s3.list_objects_v2(Bucket=BUCKET)["Contents"]}
+    gid = entry.key.split("/")[0]
+    assert f"pfx/classmaps/{gid}/aoi.geojson" in keys
+    assert f"pfx/classmaps/{gid}/v{cm.CLASSMAP_VERSION}/r1__r2/202403.stats.json" in keys
+    assert store.is_complete(entry, 2024, 3) and not store.is_complete(entry, 2024, 4)
+    out = tmp_path / "job"
+    store.copy_entry(entry, 2024, 3, out, "b")
+    assert (out / "b_202403_class.tif").read_bytes() == b"class"
+    assert (out / "b_202403.stats.json").read_bytes() == b'{"pct_clean": 99.0}'

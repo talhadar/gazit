@@ -106,6 +106,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--refine-run", metavar="RUN",
                     help="stage-2 run (id or URI): also split human_made into building / other_human_made (experimental)")
     sp.add_argument("--builtup-config", type=Path, help="stage-2 config used with --refine-run")
+    sp.add_argument("--no-reuse", action="store_true",
+                    help="with --classify: ignore the class map store, always classify, and overwrite the store entry")
+    sp.add_argument("--no-publish", action="store_true",
+                    help="with --classify: still read the class map store, but never write to it "
+                         "(for months known to be incomplete)")
     sp.add_argument("--verbose", "-v", action="store_true")
     return p
 
@@ -167,6 +172,9 @@ def _mosaic_months(args: argparse.Namespace, cfg: Config | None, aoi, plan: dict
     wanted = {t["tile"] for t in plan["tiles"]["selected"]}
     tiles = [t for t in select_tiles(aoi.geometry, target=target_epsg(aoi.geometry)).selected if t.name in wanted]
     predictor = None
+    if (args.no_reuse or args.no_publish) and not args.classify:
+        print("error: --no-reuse and --no-publish only apply with --classify", file=sys.stderr)
+        return 2
     if args.classify:
         if not (args.model_run and args.model_config):
             print("error: --classify needs --model-run and --model-config", file=sys.stderr)
@@ -182,7 +190,9 @@ def _mosaic_months(args: argparse.Namespace, cfg: Config | None, aoi, plan: dict
         try:
             if predictor:
                 from .classify_month import classify_month
-                res = classify_month(aoi.geometry, tiles, m["year"], m["month"], out_dir, name, predictor)
+                res = classify_month(aoi.geometry, tiles, m["year"], m["month"], out_dir, name, predictor,
+                                     model_run=args.model_run, refine_run=args.refine_run,
+                                     reuse=not args.no_reuse, publish=not args.no_publish)
                 print(res.quality)
                 print(res.class_map)
                 continue
