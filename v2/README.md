@@ -39,6 +39,15 @@ v2/run.sh predict -c $S --run <seasonal run> -i T_202201.tif --lags T_202110.tif
 in the anchor are 255; invalid lag pixels are predicted with missing lag features. Output goes to `predictions/<run>/seasonal/`
 with a `<anchor>.json` recording the model kind and lag months. A seasonal run refuses to predict without lags, a single-image run with them.
 
+### Evaluating a seasonal run
+
+- `cv_metrics.json` has a `by_month` section: out-of-fold metrics per anchor calendar month.
+- `train --baseline <run>` writes `comparison.json` with an `acceptance` block: the change in mean agricultural precision
+  (needs >= +0.05), agricultural recall (>= -0.02) and macro-F1 (>= 0), each with pass/fail.
+- `v2/run.sh holdout -c $S --run <seasonal run>` predicts each holdout tile (never trained on) with all 12 months of the year
+  as anchors (lags wrap within the year) and scores them against the tile labels. Writes `evaluation/holdout_seasonal.{json,md}`
+  in the run, per tile and per month. Training keeps the 4-image scheme.
+
 ## Stage 2: building vs. other human-made
 
 Overview of the hierarchy and its limits: [`docs/classes-and-v2.md`](../docs/classes-and-v2.md).

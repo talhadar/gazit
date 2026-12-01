@@ -133,9 +133,11 @@ def image_ym(path: Path) -> tuple[int, int] | None:
     return (int(m.group(1)), int(m.group(2))) if m and 1 <= int(m.group(2)) <= 12 else None
 
 
-def check_lag_months(anchor: Path, lags: Sequence[Path], month: int, offsets: Sequence[int]) -> list[str]:
+def check_lag_months(anchor: Path, lags: Sequence[Path], month: int, offsets: Sequence[int],
+                     wrap: bool = False) -> list[str]:
     """Validate the lag images against the run's offsets (+-1 month accepted); returns the months used as
-    ``YYYYMM`` (or ``MM`` when a file name carries no year)."""
+    ``YYYYMM`` (or ``MM`` when a file name carries no year). With ``wrap`` the gap is measured on the calendar
+    month only, so lags may wrap within one year (as in training and holdout scoring)."""
     if len(lags) != len(offsets):
         raise ValueError(f"the run needs {len(offsets)} lag images (offsets {list(offsets)}), got {len(lags)}")
     a_ym, used = image_ym(anchor), []
@@ -143,7 +145,7 @@ def check_lag_months(anchor: Path, lags: Sequence[Path], month: int, offsets: Se
         l_ym = image_ym(lag)
         if l_ym is None:
             raise ValueError(f"cannot read the month of lag image {Path(lag).name!r} (expected ..._YYYYMM.tif)")
-        if a_ym is not None:
+        if a_ym is not None and not wrap:
             gap = (a_ym[0] * 12 + a_ym[1]) - (l_ym[0] * 12 + l_ym[1])
         else:
             gap = (month - l_ym[1]) % 12

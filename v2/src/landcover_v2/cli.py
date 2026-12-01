@@ -20,7 +20,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
     for name, help_ in {"sample": "Sample pixels from every monthly composite of the training tiles",
                         "train": "Train the single-image classifier",
-                        "predict": "Classify one monthly composite"}.items():
+                        "predict": "Classify one monthly composite",
+                        "holdout": "Score a seasonal run on the holdout tiles, all 12 months of the year as anchors"}.items():
         sp = sub.add_parser(name, help=help_, description=help_)
         sp.add_argument("--config", "-c", type=Path, required=True)
         sp.add_argument("--verbose", "-v", action="store_true")
@@ -31,6 +32,11 @@ def build_parser() -> argparse.ArgumentParser:
                             help="default: training tiles from config")
         if name == "train":
             sp.add_argument("--baseline", metavar="RUN", help="earlier v2 run (id or URI); writes comparison.json")
+        if name == "holdout":
+            sp.add_argument("--run", required=True, metavar="RUN", help="trained seasonal run: a run id or full URI")
+            sp.add_argument("--year", "-y", type=int, help="composite year (default: from config)")
+            sp.add_argument("--tiles", "-t", nargs="+", type=_tile, metavar="TILE", help="default: holdout tiles from config")
+            sp.add_argument("--workers", type=int, default=1)
         if name == "predict":
             sp.add_argument("--run", required=True, metavar="RUN", help="trained v2 run: a run id or full URI")
             sp.add_argument("--image", "-i", nargs="+", type=Path, required=True,
@@ -134,6 +140,15 @@ def main(argv: list[str] | None = None) -> int:
         else:
             from .sample import build_sample_table
         build_sample_table(args.tiles or cfg.tiles.train, args.year or cfg.year, cfg)
+    elif args.command == "holdout":
+        from .seasonal_eval import agri_class, score_holdout, write_holdout_report
+        year = args.year or cfg.year
+        try:
+            res = score_holdout(args.tiles or cfg.tiles.holdout, year, cfg, args.run, workers=args.workers)
+        except (FileNotFoundError, ValueError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        print(write_holdout_report(res, args.run, agri_class(cfg)))
     elif args.command == "train":
         from .train import train_model
         train_model(args.year or cfg.year, cfg, baseline=args.baseline)

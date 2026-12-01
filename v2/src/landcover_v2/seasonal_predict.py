@@ -68,7 +68,7 @@ def _work(win):
 def predict_seasonal(image: Path, lags: list[Path], cfg: Config, run: Ref, manifest: dict, month: int | None = None,
                      window: tuple[int, int, int, int] | None = None, out_dir: "Ref | Path | str | None" = None,
                      workers: int | None = None, block: int = BLOCK, force: bool = False,
-                     confidence: str | None = None, classes_only: bool = False) -> Ref:
+                     confidence: str | None = None, classes_only: bool = False, wrap: bool = False) -> Ref:
     """Classify the anchor ``image`` using its ``lags`` (in the run's lag-offset order). Pixels invalid in the
     anchor are nodata; pixels invalid in a lag are predicted with that lag's features missing. Writes the class
     map plus a ``<anchor stem>.json`` recording the model kind and the lag months used."""
@@ -81,7 +81,7 @@ def predict_seasonal(image: Path, lags: list[Path], cfg: Config, run: Ref, manif
     month = month or infer_month(image)
     if month is None:
         raise ValueError(f"cannot infer the month from {image.name!r}; pass month explicitly")
-    lag_months = seasonal.check_lag_months(image, lags, month, offsets)
+    lag_months = seasonal.check_lag_months(image, lags, month, offsets, wrap=wrap)
     with rasterio.open(image) as src:
         if src.count != 7:
             raise ValueError(f"{image.name}: expected 7 bands, found {src.count}")

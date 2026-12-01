@@ -366,3 +366,67 @@ def test_a_fully_invalid_lag_still_gives_a_full_map(run, tmp_path):
     assert (cls[:4, :4] == 255).all()
     cls[:4, :4] = 0
     assert (cls < 4).all()
+
+
+# ---- evaluation: per-month CV, acceptance, holdout ---------------------------------------------------------
+
+def test_month_metrics_split_by_anchor_month():
+    from landcover_v2.seasonal_eval import month_metrics
+    y = np.array([0, 1, 1, 0, 1, 1]); pred = np.array([0, 1, 0, 0, 1, 1]); months = np.array([1, 1, 1, 4, 4, 4])
+    out = month_metrics(y, pred, months, 2)
+    assert set(out) == {"1", "4"} and out["1"]["n"] == 3 and out["4"]["accuracy"] == 1.0
+    assert out["1"]["recall"][1] == 0.5
+
+
+def _cv(prec, rec, f1):
+    return {"mean_macro_f1": f1, "folds": {"a": {"precision": [0.9, prec], "recall": [0.9, rec]},
+                                           "b": {"precision": [0.9, prec + 0.02], "recall": [0.9, rec + 0.02]}}}
+
+
+def test_acceptance_pass_and_fail_against_thresholds():
+    from landcover_v2.seasonal_eval import acceptance
+    base = _cv(0.70, 0.80, 0.86)
+    ok = acceptance(base, _cv(0.76, 0.79, 0.87), 1)
+    assert ok["pass"] and ok["agri_precision"]["delta"] == 0.06 and ok["agri_recall"]["delta"] == -0.01
+    assert not acceptance(base, _cv(0.74, 0.80, 0.87), 1)["agri_precision"]["pass"]       # +0.04 < +0.05
+    assert not acceptance(base, _cv(0.80, 0.77, 0.87), 1)["agri_recall"]["pass"]          # -0.03 < -0.02
+    bad_f1 = acceptance(base, _cv(0.80, 0.80, 0.85), 1)
+    assert not bad_f1["macro_f1"]["pass"] and not bad_f1["pass"]
+    assert acceptance(base, _cv(0.80, 0.80, 0.86), 1)["macro_f1"]["pass"]                  # no drop is fine
+
+
+def test_cv_reports_metrics_per_anchor_month_and_comparison_has_acceptance(run, data):
+    ref, cfg = run
+    by_month = (ref / "cv_metrics.json").read_json()["by_month"]
+    assert set(by_month) == {str(m) for p in set(data.values()) for m in S.phase_months(p)}
+    assert sum(v["n"] for v in by_month.values()) == read_manifest(ref)["n_samples"]
+    ref2 = train_model(YEAR, cfg, baseline=ref)
+    acc = (ref2 / "comparison.json").read_json()["acceptance"]
+    assert set(acc) == {"agri_precision", "agri_recall", "macro_f1", "pass"} and acc["macro_f1"]["delta"] == 0
+
+
+def test_lag_check_wraps_within_a_year_only_when_asked(tmp_path):
+    a, lags = Path("T_202101.tif"), [Path("T_202110.tif"), Path("T_202107.tif"), Path("T_202104.tif")]
+    with pytest.raises(ValueError):
+        S.check_lag_months(a, lags, 1, OFFS)
+    assert S.check_lag_months(a, lags, 1, OFFS, wrap=True) == ["202110", "202107", "202104"]
+
+
+def test_holdout_scores_every_month_per_tile_and_refuses_training_tiles(run, data):
+    from landcover_v2.seasonal_eval import agri_class, score_holdout, write_holdout_report
+    ref, cfg = run
+    hold = "40RCN"
+    label = np.full((H, W), 255, np.uint8)
+    label[:9], label[9:18], label[18:27], label[27:] = 0, 1, 2, 3
+    _tif(label_path(hold, YEAR), label, "uint8", 255)
+    for m in range(1, 13):
+        img = rand_img(H, W, 100 + m, invalid=0.0)
+        _tif(composite_path(hold, YEAR, m), img, "int16")
+    res = score_holdout([hold], YEAR, cfg, ref)
+    months = res["tiles"][hold]["months"]
+    assert list(months) == [str(m) for m in range(1, 13)] and all(v["n"] > 0 for v in months.values())
+    assert res["summary"]["mean_macro_f1"] is not None
+    md = write_holdout_report(res, ref, agri_class(cfg))
+    assert md.exists() and (ref / "evaluation" / "holdout_seasonal.json").exists()
+    with pytest.raises(ValueError, match="never trained"):
+        score_holdout([TILES[0]], YEAR, cfg, ref)
