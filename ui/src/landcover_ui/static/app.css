@@ -157,6 +157,8 @@ p.notes.err { background: color-mix(in srgb, var(--err) 13%, transparent); box-s
 .cell { display: block; width: 100%; height: 100%; border-radius: 5px; border: 1.5px solid var(--tile); }
 .cell.cached, .sw.cached { background: var(--tile); box-shadow: 0 0 10px -2px var(--tile); }
 .cell.to_download, .sw.todo { background: repeating-linear-gradient(135deg, transparent 0 3px, var(--accent) 3px 4.5px); border-color: var(--accent); }
+.cell.reused, .sw.reused { background: color-mix(in srgb, var(--tile) 22%, transparent); border-style: dotted; box-shadow: none; }
+.reuse-note { margin: 4px 0 0; font-size: 13px; color: var(--tile); }
 .cell.future, .sw.future { border: 1.5px dashed var(--ink-2); background: transparent; opacity: .5; box-shadow: none; }
 .key { list-style: none; margin: 6px 0 0; padding: 0; display: flex; gap: 16px; font-size: 11.5px; color: var(--ink-2); }
 .key li { display: flex; align-items: center; gap: 6px; }

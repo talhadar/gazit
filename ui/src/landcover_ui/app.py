@@ -20,6 +20,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from shapely.geometry import mapping, shape
 
+from landcover import classmap_store
+from landcover.classify_month import CLASSMAP_VERSION
 from landcover.storage import Ref, read_all
 from landcover.aoi import (GRID_PATH, AoiError, build_plan, check_every_months, geodesic_area_m2, parse_aoi,
                            parse_single_polygon)
@@ -207,7 +209,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         return {"id": pid, "name": sp.name, "geojson": feature, "area_m2": geodesic_area_m2(sp.geometry),
                 "warnings": sp.warnings}
 
-    def _plan_for(aoi, body: dict) -> dict:
+    def _plan_for(aoi, body: dict, found: dict | None) -> dict:
         end = body.get("end")
         if not end or not isinstance(end, str):
             raise AoiError("pick an end month")
@@ -219,7 +221,48 @@ def create_app(services: Services | None = None) -> FastAPI:
             check_every_months(every)
         except AoiError as e:
             raise HTTPException(422, str(e))
-        return build_plan(aoi, end, every, start=start, name=body.get("name") or None)
+        p = build_plan(aoi, end, every, start=start, name=body.get("name") or None)
+        return _mark_reused(p, aoi, found)
+
+    def _mark_reused(p: dict, aoi, found: dict | None) -> dict:
+        """Mark the past months the class map store already holds for this polygon and the latest model.
+
+        Their composites leave ``to_build`` (and ``cached``) and show as ``reused``. The plan is a preview: the job
+        runner decides again, month by month, when it runs. No model or an unreadable store means nothing is reused.
+        """
+        summary = p["summary"]
+        past = [m for m in p["months"] if not m["future"]]
+        summary["months"], summary["reused_months"] = len(past), 0
+        entry = None
+        if found:
+            refine = (found["refinement"] or {}).get("run")
+            try:
+                entry = classmap_store.entry_ref(aoi.geometry, found["run"], refine, CLASSMAP_VERSION)
+            except Exception as e:      # reuse is an optimisation: a broken store never blocks planning
+                log.warning("class map store unavailable for the plan: %s", e)
+        reused = set()
+        for m in past:
+            try:
+                if entry is not None and classmap_store.is_complete(entry, m["year"], m["month"]):
+                    reused.add((m["year"], m["month"]))
+            except Exception as e:
+                log.warning("class map store lookup failed: %s", e)
+                break
+        for m in p["months"]:
+            m["reused"] = (m["year"], m["month"]) in reused
+        if not reused:
+            return p
+        for c in p["composites"]:
+            if (c["year"], c["month"]) in reused:
+                c["status"] = "reused"
+        count = lambda st: sum(c["status"] == st for c in p["composites"])
+        summary.update(cached=count("cached"), to_build=count("to_download"), reused_months=len(reused))
+        line = f"{summary['composites']} composites, {summary['cached']} cached, {summary['to_build']} to build"
+        line += f", {len(reused)} of {len(past)} months reused"
+        if summary["future"]:
+            line += f", {summary['future']} in the future (skipped)"
+        p["summary_text"] = line
+        return p
 
     @app.post("/api/plan")
     async def plan(request: Request):
@@ -228,7 +271,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         if "aoi" not in body:
             raise HTTPException(422, "missing 'aoi'")
         aoi = parse_aoi(body["aoi"])
-        p = _plan_for(aoi, body)
+        p = _plan_for(aoi, body, latest_model())
         p["needs_confirmation"] = p["summary"]["to_build"] > CONFIRM_ABOVE
         p["confirm_above"] = CONFIRM_ABOVE
         return p
@@ -371,7 +414,7 @@ def create_app(services: Services | None = None) -> FastAPI:
             model.update(refine_run=refinement["run"], refine_id=refinement["id"],
                          builtup_config=str(builtup_config()))
         aoi = parse_aoi(body["aoi"])
-        plan = _plan_for(aoi, body)
+        plan = _plan_for(aoi, body, found)
         plan["date_from"], plan["date_to"] = plan["start"], plan["end"]
         summary = plan["summary"]
         if summary["composites"] == 0:

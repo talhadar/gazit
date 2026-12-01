@@ -202,6 +202,11 @@ On a hit the month is copied into the job's results folder and marked `done` wit
 "reused" tag on the month row); no composites are built or cleaned up, and the job log names the store entry.
 A miss, or a damaged entry (stats without rasters), runs the month as usual.
 
+The plan preview and job creation check the store the same way (latest model, its refinement when it has one): months
+with a complete entry are `reused: true` in `/api/plan`, their composites drop out of `to_build`, the confirmation
+prompt and the credentials check, and the summary carries `months` and `reused_months`. The plan is a preview; the
+runner decides again when it runs.
+
 ## Area-of-interest plan (`mosaic --plan`)
 
 ```bash

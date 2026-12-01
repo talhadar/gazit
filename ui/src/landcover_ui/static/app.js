@@ -455,6 +455,9 @@
     if (!plan) { updateStart(); return; }
 
     $("plan-summary").textContent = plan.summary_text;
+    const nReused = plan.summary.reused_months || 0;
+    $("plan-reuse").hidden = nReused === 0;
+    $("plan-reuse").textContent = `${nReused} of ${plan.summary.months} months already classified with this model \u2014 will be reused`;
     $("fact-proj").textContent = `EPSG:${plan.projection.epsg} · ${plan.projection.resolution_m} m`;
     $("fact-tiles").textContent = plan.tiles.selected.map((t) => t.tile).join("  ") || "none";
     showWarnings("plan-warnings", plan.warnings);

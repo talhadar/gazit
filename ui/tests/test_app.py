@@ -104,7 +104,8 @@ def test_plan_summary_and_tiles(client):
     assert [m["month"] for m in p["months"]] == [3, 4, 5]
     assert p["name"] == "Jezreel_valley"
     n_tiles = len(p["tiles"]["selected"])
-    assert p["summary"] == {"composites": 3 * n_tiles, "cached": 0, "to_build": 3 * n_tiles, "future": 0}
+    assert p["summary"] == {"composites": 3 * n_tiles, "cached": 0, "to_build": 3 * n_tiles, "future": 0,
+                          "months": 3, "reused_months": 0}
     assert p["summary_text"].startswith(f"{3 * n_tiles} composites, 0 cached, {3 * n_tiles} to build")
     assert p["needs_confirmation"] is False
 
