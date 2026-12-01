@@ -169,6 +169,14 @@ class Seasonal(_Strict):
     multiple of 3 (3, 6 or 9) and distinct."""
     lag_offsets: list[int] = [3, 6, 9]
     phase_seed: int = 42
+    lag_dropout: float = 0.1   # share of training samples with one random lag's features blanked (NaN)
+
+    @field_validator("lag_dropout")
+    @classmethod
+    def _dropout(cls, v: float) -> float:
+        if not 0 <= v < 1:
+            raise ValueError("lag_dropout must be in [0, 1)")
+        return v
 
     @field_validator("lag_offsets")
     @classmethod

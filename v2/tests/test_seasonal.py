@@ -46,7 +46,13 @@ def test_seasonal_config_validated_and_part_of_the_fingerprint():
     assert sample_key(SEASONAL) != sample_key(SINGLE)
     other_seed = SEASONAL.model_copy(update={"seasonal": SEASONAL.seasonal.model_copy(update={"phase_seed": 7})})
     other_lags = SEASONAL.model_copy(update={"seasonal": SEASONAL.seasonal.model_copy(update={"lag_offsets": [3, 6]})})
-    assert len({sample_key(c) for c in (SEASONAL, other_seed, other_lags)}) == 3
+    other_drop = SEASONAL.model_copy(update={"seasonal": SEASONAL.seasonal.model_copy(update={"lag_dropout": 0.3})})
+    assert len({sample_key(c) for c in (SEASONAL, other_seed, other_lags, other_drop)}) == 4
+    for bad in (-0.1, 1.0):
+        d = SEASONAL.model_dump()
+        d["seasonal"]["lag_dropout"] = bad
+        with pytest.raises(ValueError):
+            type(SEASONAL).model_validate(d)
     assert SEASONAL.hash() != SINGLE.hash() != other_seed.hash()
 
 
@@ -176,7 +182,8 @@ def _tif(path, arr, dtype, nodata=None):
 def cfg():
     return SEASONAL.model_copy(update={
         "tiles": SEASONAL.tiles.model_copy(update={"train": TILES, "holdout": []}),
-        "sampling": SEASONAL.sampling.model_copy(update={"per_class_per_tile": 80, "hand_label_share": 0.0})})
+        "sampling": SEASONAL.sampling.model_copy(update={"per_class_per_tile": 80, "hand_label_share": 0.0}),
+        "seasonal": SEASONAL.seasonal.model_copy(update={"lag_dropout": 0.0})})
 
 
 @pytest.fixture
@@ -245,7 +252,7 @@ def test_training_writes_a_seasonal_manifest_with_cv(run, data):
     m = read_manifest(ref)
     assert m["kind"] == "seasonal" and m["lag_offsets"] == [3, 6, 9] and m["features"] == feature_names(cfg)
     assert m["phase_assignment"] == {t: list(S.phase_months(data[t])) for t in TILES}
-    assert m["config_hash"] == cfg.hash() and m["phase_seed"] == 42
+    assert m["config_hash"] == cfg.hash() and m["phase_seed"] == 42 and m["lag_dropout"] == 0.0
     cv = (ref / "cv_metrics.json").read_json()
     assert "mean_macro_f1" in cv
     assert check_seasonal_manifest(m, cfg) == [3, 6, 9]
@@ -310,3 +317,52 @@ def test_single_image_run_refuses_lags(tmp_path):
     _write_composite(img, rand_img(20, 20, 0))
     with pytest.raises(ValueError, match="not a seasonal"):
         predict_image(img, SINGLE, run, lags=[img], out_dir=tmp_path / "o")
+
+
+# ---- lag dropout and missing lags ------------------------------------------------------------------------
+
+def test_lag_dropout_blanks_one_lag_per_affected_sample_and_is_reproducible():
+    from landcover_v2.seasonal_sample import drop_lags
+    lags = [rand_img(1, 2000, s, invalid=0.0).reshape(7, 2000) for s in range(3)]
+    run = lambda seed: drop_lags(lags, 0.15, np.random.default_rng(seed))  # noqa: E731
+    a, b = run(1), run(1)
+    assert all((x == y).all() for x, y in zip(a, b))
+    assert not all((x == y).all() for x, y in zip(a, run(2)))
+    blanked = np.stack([x[6] >= 2 for x in a])
+    assert (blanked.sum(0) <= 1).all()                       # at most one lag per sample
+    assert 0.10 < blanked.any(0).mean() < 0.20               # about the configured share
+    assert blanked.any(1).all()                              # every lag gets picked sometimes
+    assert (lags[0][6] == 0).all()                           # inputs untouched
+    assert not any(x[6].any() for x in drop_lags(lags, 0.0, np.random.default_rng(1)))
+
+
+def test_sampling_applies_dropout_reproducibly_and_only_to_lag_features(cfg, data):
+    t = TILES[0]
+    off = pq.read_table(local(sample_tile(t, YEAR, cfg))).to_pydict()
+    on_cfg = cfg.model_copy(update={"seasonal": cfg.seasonal.model_copy(update={"lag_dropout": 0.2})})
+    on = pq.read_table(local(sample_tile(t, YEAR, on_cfg))).to_pydict()
+    lag_cols = [f"lag{k}_{n}" for k in OFFS for n in S.POINT_NAMES]
+    anchor_cols = [c for c in feature_names(cfg) if c not in lag_cols and not c.startswith("tmp_")]
+    for c in anchor_cols:
+        np.testing.assert_array_equal(np.array(off[c], float), np.array(on[c], float))
+    nan_lags = np.stack([np.isnan(np.array(on[f"lag{k}_ndvi"], float)) for k in OFFS])
+    assert (nan_lags.sum(0) <= 1).all() and 0.05 < nan_lags.any(0).mean() < 0.4
+    assert not any(np.isnan(np.array(off[c], float)).any() for c in lag_cols)
+
+
+def test_a_fully_invalid_lag_still_gives_a_full_map(run, tmp_path):
+    ref, cfg = run
+    names = ["T_202201.tif", "T_202110.tif", "T_202107.tif", "T_202104.tif"]
+    imgs = [rand_img(30, 40, s, invalid=0.0) for s in range(4)]
+    imgs[0][6, :4, :4] = 2           # anchor-invalid corner stays nodata
+    imgs[2][6] = 2                   # the whole of one lag is invalid
+    paths = []
+    for n, img in zip(names, imgs):
+        paths.append(tmp_path / n)
+        _write_composite(paths[-1], img)
+    out = predict_image(paths[0], cfg, ref, lags=paths[1:], workers=1, out_dir=tmp_path / "out")
+    with out.read() as p, rasterio.open(p) as d:
+        cls = d.read(1)
+    assert (cls[:4, :4] == 255).all()
+    cls[:4, :4] = 0
+    assert (cls < 4).all()

@@ -4,6 +4,7 @@ the year). The per-class quota of a tile is split evenly over its 4 anchors."""
 from __future__ import annotations
 
 import logging
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -37,14 +38,30 @@ def read_points(path: Path, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
     return out
 
 
-def seasonal_patch_features(paths: dict[int, Path], month: int, rows: np.ndarray, cols: np.ndarray, cfg: Config):
+def drop_lags(lags: list[np.ndarray], share: float, rng: np.random.Generator) -> list[np.ndarray]:
+    """Blank (mark invalid) ONE randomly chosen lag in a random ``share`` of the samples; each lag is (7, k)."""
+    k = lags[0].shape[1]
+    hit = rng.random(k) < share
+    which = rng.integers(len(lags), size=k)
+    out = []
+    for i, lag in enumerate(lags):
+        lag = lag.copy()
+        lag[6, hit & (which == i)] = QUALITY_NODATA
+        out.append(lag)
+    return out
+
+
+def seasonal_patch_features(paths: dict[int, Path], month: int, rows: np.ndarray, cols: np.ndarray, cfg: Config,
+                            rng: np.random.Generator | None = None):
     """Seasonal features of anchor ``month`` at the pixels; ``paths`` maps calendar month -> composite and must
-    hold the anchor and its lag months."""
+    hold the anchor and its lag months. With ``rng`` a ``lag_dropout`` share of the pixels loses one lag."""
     offsets, groups = cfg.seasonal.lag_offsets, list(cfg.features.groups)
     a_groups, _ = seasonal.split_groups(groups)
     _, a_feats = patch_features(paths[month], rows, cols, month, a_groups)
     lags = [read_points(paths[seasonal.lag_month(month, k)], rows, cols) for k in offsets]
     anchor = read_points(paths[month], rows, cols)
+    if rng is not None and cfg.seasonal.lag_dropout > 0:
+        lags = drop_lags(lags, cfg.seasonal.lag_dropout, rng)
     extra = seasonal._extra(anchor, lags, seasonal.split_groups(groups)[1])
     return seasonal.seasonal_feature_names(groups, offsets), np.concatenate([a_feats, extra], axis=1)
 
@@ -92,7 +109,8 @@ def _write_part(tile: str, year: int, cfg: Config, out: Ref, paths: dict[int, Pa
         idx = draw_samples(label, usable, classes, n_anchor, cfg.sampling.seed, f"{tile}:{m}", hand,
                            cfg.sampling.hand_label_share)
         rows, cols = idx // w, idx % w
-        names, feats = seasonal_patch_features(paths, m, rows, cols, cfg)
+        rng = np.random.default_rng([cfg.sampling.seed, cfg.seasonal.phase_seed, zlib.crc32(f"{tile}:{m}".encode())])
+        names, feats = seasonal_patch_features(paths, m, rows, cols, cfg, rng)
         parts.append({"month": np.full(len(idx), m, np.uint8), "row": rows.astype(np.int32),
                       "col": cols.astype(np.int32), "worldcover_code": codes_all[0][rows, cols],
                       "esri_code": codes_all[1][rows, cols], "hand_label_id": hand[rows, cols].astype(np.int32),

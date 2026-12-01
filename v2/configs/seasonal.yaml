@@ -23,6 +23,7 @@ sampling:
 seasonal:
   lag_offsets: [3, 6, 9]
   phase_seed: 42
+  lag_dropout: 0.1   # share of samples with one random lag blanked, so the model copes with cloudy lags
 hand_labels:
   # path: data/hand_labels/hand_labels.geojson   # set once greenhouse/orchard polygons exist
   kinds: {greenhouse: agricultural, orchard: agricultural}

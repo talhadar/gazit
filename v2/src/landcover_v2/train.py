@@ -107,6 +107,7 @@ def _train_model(year: int, cfg: Config, samples: Path, baseline: "Ref | str | N
         seasonal_fields = {}
         if cfg.seasonal:
             seasonal_fields = {"lag_offsets": list(cfg.seasonal.lag_offsets), "phase_seed": cfg.seasonal.phase_seed,
+                               "lag_dropout": cfg.seasonal.lag_dropout,
                                "phase_assignment": phase_assignment(samples)}
         manifest = new_manifest(
             kind="seasonal" if cfg.seasonal else "single_image", **seasonal_fields, backend=backend.name, model_file=model_file,
