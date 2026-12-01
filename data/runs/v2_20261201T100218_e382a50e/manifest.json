@@ -1,0 +1,221 @@
+{
+  "manifest_version": 2,
+  "kind": "seasonal",
+  "lag_offsets": [
+    3,
+    6,
+    9
+  ],
+  "phase_seed": 42,
+  "phase_assignment": {
+    "36QVL": [
+      2,
+      5,
+      8,
+      11
+    ],
+    "36RUV": [
+      1,
+      4,
+      7,
+      10
+    ],
+    "36RYV": [
+      3,
+      6,
+      9,
+      12
+    ],
+    "36SXA": [
+      2,
+      5,
+      8,
+      11
+    ],
+    "36SYC": [
+      1,
+      4,
+      7,
+      10
+    ],
+    "37RBM": [
+      3,
+      6,
+      9,
+      12
+    ],
+    "37SEA": [
+      2,
+      5,
+      8,
+      11
+    ],
+    "38PMB": [
+      1,
+      4,
+      7,
+      10
+    ],
+    "38RPN": [
+      3,
+      6,
+      9,
+      12
+    ],
+    "38RPV": [
+      2,
+      5,
+      8,
+      11
+    ],
+    "38SMB": [
+      1,
+      4,
+      7,
+      10
+    ],
+    "39SUB": [
+      3,
+      6,
+      9,
+      12
+    ],
+    "40QFM": [
+      2,
+      5,
+      8,
+      11
+    ]
+  },
+  "backend": "lightgbm",
+  "model_file": "model.txt",
+  "features": [
+    "B02",
+    "B03",
+    "B04",
+    "B08",
+    "B11",
+    "ndvi",
+    "ndwi",
+    "mndwi",
+    "ndbi",
+    "sp_ndvi_mean5",
+    "sp_ndvi_std5",
+    "sp_ndvi_mean11",
+    "sp_ndvi_std11",
+    "sp_ndvi_dev11",
+    "sp_ndvi_mean31",
+    "sp_ndvi_std31",
+    "sp_ndbi_mean5",
+    "sp_ndbi_std5",
+    "sp_ndbi_mean11",
+    "sp_ndbi_std11",
+    "sp_ndbi_dev11",
+    "sp_ndbi_mean31",
+    "sp_ndbi_std31",
+    "sp_B11_mean5",
+    "sp_B11_std5",
+    "sp_B11_mean11",
+    "sp_B11_std11",
+    "sp_B11_dev11",
+    "sp_B11_mean31",
+    "sp_B11_std31",
+    "sp_B04_mean5",
+    "sp_B04_std5",
+    "sp_B04_mean11",
+    "sp_B04_std11",
+    "sp_B04_dev11",
+    "sp_B04_mean31",
+    "sp_B04_std31",
+    "month",
+    "lag3_B02",
+    "lag3_B03",
+    "lag3_B04",
+    "lag3_B08",
+    "lag3_B11",
+    "lag3_ndvi",
+    "lag3_ndwi",
+    "lag3_mndwi",
+    "lag3_ndbi",
+    "lag6_B02",
+    "lag6_B03",
+    "lag6_B04",
+    "lag6_B08",
+    "lag6_B11",
+    "lag6_ndvi",
+    "lag6_ndwi",
+    "lag6_mndwi",
+    "lag6_ndbi",
+    "lag9_B02",
+    "lag9_B03",
+    "lag9_B04",
+    "lag9_B08",
+    "lag9_B11",
+    "lag9_ndvi",
+    "lag9_ndwi",
+    "lag9_mndwi",
+    "lag9_ndbi",
+    "tmp_ndvi_median",
+    "tmp_ndvi_std",
+    "tmp_ndvi_min",
+    "tmp_ndvi_max",
+    "tmp_ndbi_median",
+    "tmp_ndbi_std",
+    "tmp_ndbi_min",
+    "tmp_ndbi_max",
+    "tmp_bare_frac",
+    "tmp_veg_frac",
+    "tmp_n_valid",
+    "tmp_ndvi_vs_lag_max",
+    "tmp_ndvi_vs_lag_min"
+  ],
+  "classes": {
+    "0": "water",
+    "1": "agricultural",
+    "2": "human_made",
+    "3": "other"
+  },
+  "nodata": 255,
+  "config_hash": "e382a50e95fb6ebf",
+  "year": 2021,
+  "train_tiles": [
+    "36QVL",
+    "36RUV",
+    "36RYV",
+    "36SXA",
+    "36SYC",
+    "37RBM",
+    "37SEA",
+    "38PMB",
+    "38RPN",
+    "38RPV",
+    "38SMB",
+    "39SUB",
+    "40QFM"
+  ],
+  "n_hand_labelled": 0,
+  "sample_table": "samples_2021_3a1beb50.parquet",
+  "n_samples": 999700,
+  "n_rounds": 134,
+  "params": {
+    "num_leaves": 63,
+    "learning_rate": 0.1,
+    "min_child_samples": 50,
+    "feature_fraction": 0.8,
+    "bagging_fraction": 0.8,
+    "bagging_freq": 1,
+    "lambda_l2": 1.0,
+    "objective": "multiclass",
+    "num_class": 4,
+    "metric": "multi_logloss",
+    "seed": 42,
+    "verbose": -1
+  },
+  "tuned": false,
+  "versions": {
+    "lightgbm": "4.7.0",
+    "numpy": "2.5.4",
+    "python": "3.12.12"
+  },
+  "created": "2026-12-01T10:02:18.189632+00:00"
+}

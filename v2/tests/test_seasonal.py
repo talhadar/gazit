@@ -140,6 +140,26 @@ def test_lag_features_values_and_nan_when_lag_invalid():
     assert at("tmp_n_valid", 0, 0) == 3 and at("tmp_n_valid", 0, 1) == 4
 
 
+def test_deltas_nan_when_no_lag_is_valid_and_stats_use_valid_images_only():
+    anchor = np.full((7, 1, 2), 2000, np.int16)
+    anchor[6] = 0
+    lags = [anchor.copy() for _ in OFFS]
+    for x in lags:
+        x[6, 0, 0] = 2                   # every lag invalid at pixel (0,0)
+    lags[0][6, 0, 1] = 2                 # only lag 3 invalid at pixel (0,1)
+    names, f = S.compute_window(anchor, lags, 3, ["seasonal_lags", "seasonal_temporal"], OFFS)
+    at = lambda n, c: f[0, c, names.index(n)]  # noqa: E731
+    assert np.isnan(at("tmp_ndvi_vs_lag_max", 0)) and np.isnan(at("tmp_ndvi_vs_lag_min", 0))
+    assert at("tmp_n_valid", 0) == 1 and not np.isnan(at("tmp_ndvi_median", 0))   # the anchor alone
+    assert at("tmp_n_valid", 1) == 3 and not np.isnan(at("tmp_ndvi_vs_lag_max", 1))
+
+
+def test_lag_images_get_no_spatial_texture():
+    names = feature_names(SEASONAL)
+    lag_names = [n for n in names if n.startswith("lag")]
+    assert len(lag_names) == 27 and all(n.split("_", 1)[1] in S.POINT_NAMES for n in lag_names)
+
+
 # ---- sampling, training, prediction ------------------------------------------------------------------------
 
 TILES = ["36RUV", "36SXA", "36RYV"]
