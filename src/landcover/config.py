@@ -162,6 +162,24 @@ class Evaluation(_Strict):
     test_set: str | None = None  # local path or s3:// URI. None: only the WorldCover/Esri-derived metrics are reported
 
 
+class Seasonal(_Strict):
+    """Settings of the seasonal stage-1 model (anchor month M plus lags M-k). Part of the sample fingerprint.
+
+    Training uses only each tile's 4 phase composites, three months apart, so every lag offset must be a
+    multiple of 3 (3, 6 or 9) and distinct."""
+    lag_offsets: list[int] = [3, 6, 9]
+    phase_seed: int = 42
+
+    @field_validator("lag_offsets")
+    @classmethod
+    def _offsets(cls, v: list[int]) -> list[int]:
+        if not v or len(set(v)) != len(v):
+            raise ValueError("lag_offsets must be non-empty and unique")
+        if any(o not in (3, 6, 9) for o in v):
+            raise ValueError("lag_offsets must come from 3, 6, 9 (training uses 4 composites three months apart)")
+        return v
+
+
 class Config(_Strict):
     year: int
     tiles: Tiles
@@ -173,6 +191,7 @@ class Config(_Strict):
     hand_labels: HandLabels = HandLabels()
     agri_context: AgriContext = AgriContext()
     evaluation: Evaluation = Evaluation()
+    seasonal: Seasonal | None = None   # set: a seasonal stage-1 config (absent in every single-image config)
 
     @field_validator("year")
     @classmethod
@@ -195,7 +214,9 @@ class Config(_Strict):
     def hash(self) -> str:
         """Stable short hash of the config content (key order independent)."""
         # evaluation settings do not influence the trained model, so they stay out of the hash
-        payload = json.dumps(self.model_dump(mode="json", exclude={"evaluation"}), sort_keys=True, separators=(",", ":"))
+        # (an absent ``seasonal`` section stays out too, so single-image hashes are unchanged)
+        skip = {"evaluation"} | (set() if self.seasonal else {"seasonal"})
+        payload = json.dumps(self.model_dump(mode="json", exclude=skip), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 

@@ -39,6 +39,9 @@ def build_parser() -> argparse.ArgumentParser:
                             help="1-12 (default: read from each ..._YYYYMM.tif file name)")
             sp.add_argument("--window", nargs=4, type=int, metavar=("COL", "ROW", "W", "H"),
                             help="only predict this pixel window of the image")
+            sp.add_argument("--lags", nargs="+", type=Path, metavar="TIF",
+                            help="seasonal runs: the lag composites in the run's lag-offset order (M-3, M-6, M-9); "
+                                 "needs exactly one --image (the anchor)")
             sp.add_argument("--out-dir", type=Path)
             sp.add_argument("--workers", type=int)
             sp.add_argument("--force", action="store_true")
@@ -126,7 +129,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {e}", file=sys.stderr)
             return 1
     elif args.command == "sample":
-        from .sample import build_sample_table
+        if cfg.seasonal:
+            from .seasonal_sample import build_sample_table
+        else:
+            from .sample import build_sample_table
         build_sample_table(args.tiles or cfg.tiles.train, args.year or cfg.year, cfg)
     elif args.command == "train":
         from .train import train_model
@@ -143,6 +149,10 @@ def main(argv: list[str] | None = None) -> int:
                 window=tuple(args.window) if args.window else None, out_dir=args.out_dir,
                 workers=args.workers, force=args.force, confidence=args.confidence,
                 classes_only=args.classes_only)
+        if args.lags and (len(args.image) != 1 or args.refine_run):
+            print("error: --lags takes exactly one --image (the anchor) and cannot be combined with --refine-run",
+                  file=sys.stderr)
+            return 2
         failed = []
         for i, image in enumerate(args.image, 1):
             log.info("[%d/%d] %s", i, len(args.image), image)
@@ -153,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
                 predict_image(image, cfg, args.run, month=args.month,
                               window=tuple(args.window) if args.window else None, out_dir=args.out_dir,
                               workers=args.workers, force=args.force, confidence=args.confidence,
-                              classes_only=args.classes_only)
+                              classes_only=args.classes_only, lags=args.lags)
             except Exception as e:  # keep going; report at the end
                 log.error("%s failed: %s", image, e)
                 failed.append(image)

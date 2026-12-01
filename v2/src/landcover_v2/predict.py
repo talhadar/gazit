@@ -46,6 +46,13 @@ def predict_block(arr: np.ndarray, model, groups: list[str], month: int, halo: i
                   n_classes: int) -> tuple[np.ndarray, np.ndarray]:
     """(7, h+2halo, w+2halo) padded image -> (uint8 classes (h, w), uint8 probabilities 0-100 (n, h, w))."""
     _, feats = compute_window(arr, month, groups)
+    return classify_features(feats, arr, model, halo, nodata, n_classes)
+
+
+def classify_features(feats: np.ndarray, arr: np.ndarray, model, halo: int, nodata: int,
+                      n_classes: int) -> tuple[np.ndarray, np.ndarray]:
+    """Padded (h+2halo, w+2halo, F) features + padded anchor image -> (classes (h, w), probabilities (n, h, w));
+    pixels invalid in the anchor are nodata."""
     if halo:
         feats, arr = feats[halo:-halo, halo:-halo], arr[:, halo:-halo, halo:-halo]
     h, w = feats.shape[:2]
@@ -75,7 +82,7 @@ def _work(win):
 def predict_image(image: Path, cfg: Config, run: "Ref | str | Path", month: int | None = None,
                   window: tuple[int, int, int, int] | None = None, out_dir: "Ref | Path | str | None" = None,
                   workers: int | None = None, block: int = BLOCK, force: bool = False,
-                  confidence: str | None = None, classes_only: bool = False) -> Ref:
+                  confidence: str | None = None, classes_only: bool = False, lags: "list[Path] | None" = None) -> Ref:
     """Classify ``image`` (a 7-band monthly composite). ``window`` = (col, row, width, height) in pixels.
 
     ``run`` is a run id or URI. Returns the class GeoTIFF ref (default ``predictions/<run_id>/single/``,
@@ -91,6 +98,15 @@ def predict_image(image: Path, cfg: Config, run: "Ref | str | Path", month: int 
     if month is None:
         raise ValueError(f"cannot infer the month from {image.name!r}; pass month explicitly")
     manifest = read_manifest(run)
+    if lags:
+        if manifest.get("kind") != "seasonal":
+            raise ValueError("lag images given, but the run is not a seasonal model; omit the lags")
+        from .seasonal_predict import predict_seasonal
+        return predict_seasonal(image, list(lags), cfg, run, manifest, month=month, window=window, out_dir=out_dir,
+                                workers=workers, block=block, force=force, confidence=confidence,
+                                classes_only=classes_only)
+    if manifest.get("kind") == "seasonal":
+        raise ValueError("the run is a seasonal model: give the anchor's lag composites (--lags)")
     check_manifest(manifest, cfg)
     with rasterio.open(image) as src:
         if src.count != 7:

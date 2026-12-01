@@ -34,6 +34,11 @@ def single_predictions_dir(run) -> Ref:
     return predictions_dir(run) / "single"
 
 
+def seasonal_predictions_dir(run) -> Ref:
+    """``predictions/<run_id>/seasonal``: seasonal stage-1 predictions."""
+    return predictions_dir(run) / "seasonal"
+
+
 def refined_predictions_dir(refine_run) -> Ref:
     """``predictions/<refine_run_id>/refined``: stage-1 + stage-2 predictions, keyed by the stage-2 run."""
     return predictions_dir(refine_run) / "refined"

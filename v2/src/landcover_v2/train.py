@@ -19,7 +19,8 @@ from landcover.config import Config
 from landcover.sample import sample_key
 from landcover.train import Dataset, compare_runs, cross_validate, tune
 
-from .features import feature_names
+from .features import feature_names as single_feature_names
+from .seasonal import seasonal_feature_names
 from landcover.storage import Ref, as_ref
 
 from landcover.runs import new_manifest, publish_run, resolve_run, run_id, staging_dir
@@ -29,9 +30,23 @@ from .paths import new_run, sample_table_path
 log = logging.getLogger("landcover_v2.train")
 
 
+def feature_names(cfg: Config) -> list[str]:
+    """The model's feature names: seasonal when the config has a ``seasonal`` section, else single-image."""
+    if cfg.seasonal:
+        return seasonal_feature_names(cfg.features.groups, cfg.seasonal.lag_offsets)
+    return single_feature_names(cfg.features.groups)
+
+
+def phase_assignment(table_path: Path) -> dict[str, list[int]]:
+    """Tile -> the anchor months present in the sample table."""
+    t = pq.read_table(table_path, columns=["tile", "month"])
+    tiles, months = np.array(t["tile"].to_pylist()), t["month"].to_numpy()
+    return {str(k): sorted(int(m) for m in np.unique(months[tiles == k])) for k in sorted(set(tiles))}
+
+
 def load_dataset(path: Path, cfg: Config) -> Dataset:
     table = pq.read_table(path)
-    feats = feature_names(cfg.features.groups)
+    feats = feature_names(cfg)
     missing = [f for f in feats if f not in table.column_names]
     if missing:
         raise ValueError(f"sample table lacks {len(missing)} configured features, e.g. {missing[:3]}")
@@ -89,8 +104,12 @@ def _train_model(year: int, cfg: Config, samples: Path, baseline: "Ref | str | N
         order = np.argsort(-gain)
         (st / "feature_importance.csv").write_text(
             "feature,gain,split\n" + "\n".join(f"{ds.features[i]},{gain[i]:.4f},{int(split[i])}" for i in order))
+        seasonal_fields = {}
+        if cfg.seasonal:
+            seasonal_fields = {"lag_offsets": list(cfg.seasonal.lag_offsets), "phase_seed": cfg.seasonal.phase_seed,
+                               "phase_assignment": phase_assignment(samples)}
         manifest = new_manifest(
-            kind="single_image", backend=backend.name, model_file=model_file,
+            kind="seasonal" if cfg.seasonal else "single_image", **seasonal_fields, backend=backend.name, model_file=model_file,
             features=ds.features, classes=cfg.classes.names, nodata=cfg.classes.nodata,
             config_hash=cfg.hash(), year=year, train_tiles=train_tiles,
             n_hand_labelled=hand_n, sample_table=samples.name, n_samples=int(len(ds.y)),

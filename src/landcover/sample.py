@@ -34,7 +34,8 @@ CODE_COLUMNS = ("worldcover_code", "esri_code")
 
 def sample_key(cfg: Config) -> str:
     """Hash of the config sections that determine the sample table content."""
-    payload = {k: cfg.model_dump(mode="json")[k] for k in ("classes", "features", "sampling", "hand_labels", "agri_context")}
+    keys = ("classes", "features", "sampling", "hand_labels", "agri_context") + (("seasonal",) if cfg.seasonal else ())
+    payload = {k: cfg.model_dump(mode="json")[k] for k in keys}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:8]
 
 

@@ -20,6 +20,25 @@ PYTHONPATH=v2/src uv run pytest v2/tests -q          # tests
 Output: `predictions/<run_id>/single/<image>_class.tif` (0 water, 1 agricultural, 2 human-made, 3 other, 255 nodata),
 `_proba.tif`, optional `_confidence.tif`.
 
+## Seasonal stage 1 (anchor + 3 lags)
+
+`v2/configs/seasonal.yaml` adds a `seasonal` section (`lag_offsets` 3/6/9, `phase_seed`) and the feature groups
+`seasonal_lags` (9 point features per lag) and `seasonal_temporal` (stats over the 4 images + 2 NDVI deltas); ~78 features.
+Both settings are part of the sample fingerprint, so seasonal and single-image samples never mix. Runs get `kind: seasonal`.
+Each training tile gets one month set ({1,4,7,10}, {2,5,8,11}, {3,6,9,12}; seeded, 5/4/4) and only needs those 4 composites;
+each is an anchor in turn, lags wrap within the year, and the per-class quota is split over the 4 anchors.
+
+```bash
+S=v2/configs/seasonal.yaml
+v2/run.sh sample -c $S --storage configs/storage.seasonal-training.yaml -v
+v2/run.sh train  -c $S --storage configs/storage.seasonal-training.yaml -v --baseline <v2 run id>
+v2/run.sh predict -c $S --run <seasonal run> -i T_202201.tif --lags T_202110.tif T_202107.tif T_202104.tif
+```
+
+`--lags` lists the lag composites in the run's offset order (M-3, M-6, M-9; a month earlier or later is accepted). Pixels invalid
+in the anchor are 255; invalid lag pixels are predicted with missing lag features. Output goes to `predictions/<run>/seasonal/`
+with a `<anchor>.json` recording the model kind and lag months. A seasonal run refuses to predict without lags, a single-image run with them.
+
 ## Stage 2: building vs. other human-made
 
 Overview of the hierarchy and its limits: [`docs/classes-and-v2.md`](../docs/classes-and-v2.md).
