@@ -430,3 +430,83 @@ def test_holdout_scores_every_month_per_tile_and_refuses_training_tiles(run, dat
     assert md.exists() and (ref / "evaluation" / "holdout_seasonal.json").exists()
     with pytest.raises(ValueError, match="never trained"):
         score_holdout([TILES[0]], YEAR, cfg, ref)
+
+
+# ---- stage 2 (refined maps) on a seasonal parent ---------------------------------------------------------------
+
+def _stage2_for(parent_ref, parent_hash, tmp_path):
+    from landcover.backends import get_backend
+    from landcover_v2.features import feature_names as fnames
+    from tests.conftest import make_run
+    g2 = ["single_bands", "single_fine", "single_month"]
+    names = fnames(g2)
+    rng = np.random.default_rng(0)
+    be = get_backend("lightgbm")
+    d = tmp_path / "m2"
+    d.mkdir(exist_ok=True)
+    f = be.fit(be.full_params({"num_leaves": 7}, 2, 0), rng.uniform(200, 3000, (300, len(names))).astype(np.float32),
+               rng.integers(0, 2, 300), rounds=20).save(d)
+    manifest = {"kind": "builtup_stage2", "backend": "lightgbm", "model_file": f, "features": names,
+                "feature_groups": g2, "parent_run": parent_ref.name, "parent_config_hash": parent_hash,
+                "output_codes": {"building": 4, "other_human_made": 5}, "overture_release": "r1"}
+    return make_run(f"stage2_{parent_ref.name}", manifest, {f: (d / f).read_bytes()})
+
+
+def _anchor_and_lags(tmp_path):
+    names = ["T_202201.tif", "T_202110.tif", "T_202107.tif", "T_202104.tif"]
+    paths = []
+    for i, n in enumerate(names):
+        paths.append(tmp_path / n)
+        _write_composite(paths[-1], rand_img(30, 40, i, invalid=0.0))
+    return paths[0], paths[1:]
+
+
+def test_refined_prediction_from_a_seasonal_run(run, tmp_path):
+    from landcover_v2.builtup_config import load_builtup_config
+    from landcover_v2.refine import refine_image
+    ref, cfg = run
+    bcfg = load_builtup_config(CONF / "builtup.yaml")
+    s2 = _stage2_for(ref, read_manifest(ref)["config_hash"], tmp_path)
+    anchor, lags = _anchor_and_lags(tmp_path)
+    out = refine_image(anchor, cfg, bcfg, ref, s2, lags=lags, workers=1, block=24, out_dir=tmp_path / "out")
+    hm = {v: k for k, v in cfg.classes.names.items()}["human_made"]
+    stage1 = predict_image(anchor, cfg, ref, lags=lags, workers=1, out_dir=tmp_path / "s1")
+    with out.read() as p, rasterio.open(p) as d:
+        refined = d.read(1)
+    with stage1.read() as p, rasterio.open(p) as d:
+        base = d.read(1)
+    np.testing.assert_array_equal(refined[base != hm], base[base != hm])
+    assert set(np.unique(refined[base == hm])) <= {hm, 4, 5}
+    assert out.sibling(out.name.replace("_refined_class", "_building_proba")).exists()
+    meta = out.sibling(out.name.replace("_class.tif", ".json")).read_json()
+    assert meta["kind"] == "refined_prediction" and meta["model_kind"] == "seasonal"
+    assert meta["lag_months"] == ["202110", "202107", "202104"] and meta["lag_offsets"] == [3, 6, 9]
+    assert meta["stage1_run"] == ref.name and meta["stage2_run"] == s2.name and meta["builtup_codes"] == [hm, 4, 5]
+
+
+def test_refine_needs_lags_for_a_seasonal_run_and_refuses_a_foreign_stage2(run, tmp_path):
+    from landcover_v2.builtup_config import load_builtup_config
+    from landcover_v2.refine import refine_image
+    from tests.conftest import make_run
+    ref, cfg = run
+    bcfg = load_builtup_config(CONF / "builtup.yaml")
+    anchor, lags = _anchor_and_lags(tmp_path)
+    s2 = _stage2_for(ref, read_manifest(ref)["config_hash"], tmp_path)
+    with pytest.raises(ValueError, match="lag composites"):
+        refine_image(anchor, cfg, bcfg, ref, s2, workers=1, out_dir=tmp_path / "x")
+    # stage 2 trained on a different parent (here a single-image run) is still refused, before any prediction
+    single = make_run("single_parent", {"kind": "single_image", "config_hash": "abc"})
+    foreign = _stage2_for(single, "abc", tmp_path)
+    with pytest.raises(ValueError, match="parent run"):
+        refine_image(anchor, cfg, bcfg, ref, foreign, lags=lags, workers=1, out_dir=tmp_path / "x")
+    stale = _stage2_for(ref, "not-the-hash", tmp_path)
+    with pytest.raises(ValueError, match="config hash"):
+        refine_image(anchor, cfg, bcfg, ref, stale, lags=lags, workers=1, out_dir=tmp_path / "x")
+    assert not (tmp_path / "x").exists()
+
+
+def test_cli_allows_lags_with_refine_run():
+    from landcover_v2.cli import build_parser
+    a = build_parser().parse_args(["predict", "-c", "x.yaml", "--run", "r", "-i", "a.tif", "--lags", "l1.tif", "l2.tif",
+                                   "l3.tif", "--refine-run", "s2"])
+    assert a.refine_run == "s2" and len(a.lags) == 3

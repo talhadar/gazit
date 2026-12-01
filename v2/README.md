@@ -125,3 +125,19 @@ hash are checked before any prediction; a mismatch is refused). Written to `pred
 
 **Built-up in the refined map means codes 2, 4 and 5 together.** The `prediction` thresholds live in
 `builtup.yaml` and never change label or sample fingerprints.
+
+### Stage 2 on a seasonal parent
+
+Stage 2 (`builtup-train`) accepts a seasonal stage-1 run as `--parent-run`; the manifest records `parent_kind`.
+Stage 2 only ever sees the anchor composite (single-image features), so its sample table is reused as is.
+The strict parent-run and config-hash check is unchanged: a stage-2 run trained on a different parent is refused.
+
+```bash
+S=v2/configs/seasonal.yaml
+v2/run.sh builtup-train -c $S --parent-run <seasonal run> --baseline <existing stage-2 run>   # comparison.json = CV next to the old run
+v2/run.sh predict -c $S --run <seasonal run> -i T_202201.tif --lags T_202110.tif T_202107.tif T_202104.tif \
+    --refine-run v2b_<stage-2 run>
+```
+
+The refined `....json` then also carries `model_kind: seasonal`, `lag_offsets`, `lag_images` and `lag_months`.
+A seasonal run without `--lags` (or a single-image run with them) is refused with `--refine-run` too.

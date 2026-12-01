@@ -76,20 +76,30 @@ def refine_image(image: Path, cfg: Config, bcfg: BuiltupConfig, run: "Ref | str 
                  refine_run: "Ref | str | Path", month: int | None = None,
                  window: tuple[int, int, int, int] | None = None,
                  out_dir: "Ref | Path | str | None" = None, workers: int | None = None, block: int = BLOCK,
-                 force: bool = False, confidence: str | None = None, classes_only: bool = False) -> Ref:
+                 force: bool = False, confidence: str | None = None, classes_only: bool = False,
+                 lags: "list[Path] | None" = None) -> Ref:
     """Stage 1 then stage 2 on one monthly composite (or a window of it). Returns the refined class GeoTIFF
-    (default ``predictions/<refine_run_id>/refined/``; the stage-1 map goes to ``predictions/<run_id>/single/``)."""
+    (default ``predictions/<refine_run_id>/refined/``; the stage-1 map goes to ``predictions/<run_id>/single/``
+    or, for a seasonal stage-1 run, ``seasonal/``).
+
+    A seasonal stage-1 run needs the anchor's ``lags`` (stage 1 uses them; stage 2 only sees the anchor) and the
+    sidecar records the lag months used. Lags with a single-image run, or none with a seasonal one, are refused."""
     image, run, refine_run = Path(image), resolve_run(run), resolve_run(refine_run)
     month = month or infer_month(image)
     if month is None:
         raise ValueError(f"cannot infer the month from {image.name!r}; pass month explicitly")
     stage1, stage2 = read_manifest(run), read_manifest(refine_run)
     check_refine_manifest(stage2, stage1, run, cfg)  # before any prediction work
+    if lags and stage1.get("kind") != "seasonal":
+        raise ValueError("lag images given, but the stage-1 run is not a seasonal model; omit the lags")
+    if stage1.get("kind") == "seasonal" and not lags:
+        raise ValueError("the stage-1 run is a seasonal model: give the anchor's lag composites (--lags)")
     codes = stage2.get("output_codes") or {"building": OUT_BUILDING, "other_human_made": OUT_OTHER}
     hm_code = {v: k for k, v in cfg.classes.names.items()}[HUMAN_MADE]
 
     s1_path = predict_image(image, cfg, run, month=month, window=window, out_dir=out_dir, workers=workers,
-                            block=block, force=force, confidence=confidence, classes_only=classes_only)
+                            block=block, force=force, confidence=confidence, classes_only=classes_only,
+                            lags=lags)
     out_dir = as_ref(out_dir) if out_dir else refined_predictions_dir(refine_run)
     out = out_dir / s1_path.name.replace("_class", "_refined_class")
     proba_p = out.sibling(out.name.replace("_refined_class", "_building_proba"))
@@ -135,6 +145,10 @@ def refine_image(image: Path, cfg: Config, bcfg: BuiltupConfig, run: "Ref | str 
 
     _write_cog(proba_p, proba, profile)
     _write_cog(out, refined, profile, refined_colormap(codes))
+    seasonal_meta = {}
+    if lags:  # lag months actually used, as recorded beside the seasonal stage-1 map
+        s1_meta = s1_path.sibling(s1_path.name.replace("_class.tif", ".json")).read_json()
+        seasonal_meta = {"model_kind": "seasonal", **{k: s1_meta[k] for k in ("lag_offsets", "lag_images", "lag_months")}}
     names = {str(k): v for k, v in cfg.classes.names.items()}
     names[str(codes["building"])] = "building"
     names[str(codes["other_human_made"])] = "other_human_made"
@@ -144,7 +158,7 @@ def refine_image(image: Path, cfg: Config, bcfg: BuiltupConfig, run: "Ref | str 
         "undetermined_code": hm_code, "nodata": nodata,
         "thresholds": bcfg.prediction.model_dump(), "stage1_run": run_id(run), "stage2_run": run_id(refine_run),
         "overture_release": stage2.get("overture_release"), "image": image.name, "month": month,
-        "window": list(window) if window else None,
+        "window": list(window) if window else None, **seasonal_meta,
         "colormap": {str(k): list(v) for k, v in refined_colormap(codes).items()},
         "created": datetime.now(timezone.utc).isoformat()}, indent=2)  # last: marks the set complete
     log.info("wrote %s", out)

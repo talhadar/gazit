@@ -33,6 +33,7 @@ from .paths import builtup_sample_table_path, new_builtup_run
 log = logging.getLogger("landcover_v2.builtup_train")
 
 KIND = "builtup_stage2"
+PARENT_KINDS = ("single_image", "seasonal")   # stage-1 run kinds a stage-2 model can follow
 OUT_BUILDING, OUT_OTHER = 4, 5   # class codes in the refined map (0-3 are the stage-1 codes)
 CLASS_NAMES = {OTHER: "other_human_made", BUILDING: "building"}
 
@@ -58,8 +59,8 @@ def check_parent(parent_run: "Ref | str") -> tuple[Ref, dict]:
     """Resolve and validate the stage-1 run this model will be chained after."""
     parent = resolve_run(parent_run)
     manifest = read_manifest(parent)
-    if manifest.get("kind") != "single_image":
-        raise ValueError(f"{parent} is not a v2 single-image (stage-1) run (kind={manifest.get('kind')!r})")
+    if manifest.get("kind") not in PARENT_KINDS:
+        raise ValueError(f"{parent} is not a v2 single-image or seasonal (stage-1) run (kind={manifest.get('kind')!r})")
     return parent, manifest
 
 
@@ -160,7 +161,7 @@ def _train_stage2(year: int, cfg: Config, bcfg: BuiltupConfig, parent_run: "Ref 
             kind=KIND, backend=backend.name, model_file=model_file, features=ds.features,
             classes={str(k): v for k, v in CLASS_NAMES.items()}, positive_class=BUILDING,
             output_codes={"building": OUT_BUILDING, "other_human_made": OUT_OTHER},
-            parent_run=run_id(parent_ref), parent_config_hash=parent.get("config_hash"),
+            parent_run=run_id(parent_ref), parent_kind=parent["kind"], parent_config_hash=parent.get("config_hash"),
             overture_release=bcfg.overture.release,
             label_fingerprint=bcfg.label_fingerprint(), sample_fingerprint=bcfg.sample_fingerprint(),
             thresholds={"labels": bcfg.labels.model_dump(), "bare_soil": bcfg.bare_soil.model_dump()},

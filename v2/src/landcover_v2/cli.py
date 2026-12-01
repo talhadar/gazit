@@ -163,10 +163,9 @@ def main(argv: list[str] | None = None) -> int:
                 image, cfg, bcfg, args.run, args.refine_run, month=args.month,
                 window=tuple(args.window) if args.window else None, out_dir=args.out_dir,
                 workers=args.workers, force=args.force, confidence=args.confidence,
-                classes_only=args.classes_only)
-        if args.lags and (len(args.image) != 1 or args.refine_run):
-            print("error: --lags takes exactly one --image (the anchor) and cannot be combined with --refine-run",
-                  file=sys.stderr)
+                classes_only=args.classes_only, lags=args.lags)
+        if args.lags and len(args.image) != 1:
+            print("error: --lags takes exactly one --image (the anchor)", file=sys.stderr)
             return 2
         failed = []
         for i, image in enumerate(args.image, 1):

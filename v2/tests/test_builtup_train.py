@@ -103,3 +103,25 @@ def test_test_set_hook(env, tmp_path):
 def test_cli_registers_builtup_train():
     a = build_parser().parse_args(["builtup-train", "-c", "x.yaml", "--parent-run", "r"])
     assert a.parent_run == "r" and a.baseline is None
+
+
+def test_a_seasonal_run_is_a_valid_parent_and_is_recorded(env):
+    _, _ = env
+    seasonal = make_run("seasonal_parent", {"kind": "seasonal", "config_hash": "def456", "lag_offsets": [3, 6, 9]})
+    assert check_parent(seasonal)[1]["kind"] == "seasonal"
+    m = read_manifest(train_stage2(2021, CFG, BCFG, seasonal))
+    assert m["parent_run"] == "seasonal_parent" and m["parent_kind"] == "seasonal"
+    assert m["parent_config_hash"] == "def456"
+    other = make_run("odd", {"kind": "something_else"})
+    with pytest.raises(ValueError, match="single-image or seasonal"):
+        check_parent(other)
+
+
+def test_stage2_cv_for_a_new_parent_is_compared_with_the_existing_stage2_run(env):
+    parent, _ = env
+    seasonal = make_run("seasonal_parent", {"kind": "seasonal", "config_hash": "def456"})
+    old = train_stage2(2021, CFG, BCFG, parent)
+    new = train_stage2(2021, CFG, BCFG, seasonal, baseline=old)
+    comp = (new / "comparison.json").read_json()
+    assert comp["baseline"] == old.name and set(comp["per_tile_macro_f1"]) == set(TRAIN)
+    assert "mean_macro_f1" in comp and len(comp["per_class_f1"]["after"]) == 2
