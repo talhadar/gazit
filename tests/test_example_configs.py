@@ -25,3 +25,12 @@ def test_env_example_lists_both_credential_sets():
 def test_example_storage_configs_list_classmaps_explicitly(name):
     import yaml
     assert "classmaps" in yaml.safe_load((CONFIGS / name).read_text())["artifacts"]
+
+
+def test_seasonal_training_storage_points_composites_at_landcover_usage():
+    cfg = load_storage(CONFIGS / "storage.seasonal-training.yaml")
+    comp = cfg.ref("composites", "36RXV/36RXV_202101.tif").local_path()
+    assert comp.parts[-5:] == ("landcover_usage", "data", "composites", "36RXV", "36RXV_202101.tif")
+    for kind in KINDS:
+        if kind != "composites":
+            assert "landcover_usage" not in cfg.ref(kind, "x").uri

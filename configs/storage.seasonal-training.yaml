@@ -1,0 +1,30 @@
+# Storage for the seasonal stage-1 model: reads the existing 2021 monthly composites (16 tiles x 12
+# months, plus the Gaza window 36RXV for 2021-2022) straight from the sibling `landcover_usage`
+# project instead of copying ~220 GB. Select it with `--storage configs/storage.seasonal-training.yaml`
+# or LANDCOVER_STORAGE. Roots are resolved relative to THIS file; adjust `composites_src` if
+# landcover_usage lives elsewhere.
+#
+# Check it with: landcover check-composites -c configs/v1.yaml --storage configs/storage.seasonal-training.yaml
+backends:
+  disk:
+    type: local
+    root: ../data                # everything except composites stays in gazit's own data folder
+  composites_src:
+    type: local
+    root: ../../landcover_usage/data   # composites live at <root>/composites/<tile>/<tile>_YYYYMM.tif
+
+artifacts:
+  scenes: disk
+  composites: composites_src
+  labels: disk
+  samples: disk
+  v2_samples: disk
+  runs: disk
+  predictions: disk
+  jobs: disk
+  overture: disk
+  land: disk
+  classmaps: disk              # explicit, so class maps are never written into landcover_usage
+
+cache_root: ../.cache/landcover
+cache_max_gb: 50

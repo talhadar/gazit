@@ -38,6 +38,21 @@ S3 and predictions local). Reads go through a local cache that is revalidated ag
 stage re-run with `--force` on another machine is picked up automatically. Path inputs (`--area`,
 `hand_labels.path`, `evaluation.test_set`, a `LANDCOVER_ESRI_URL` template) accept local paths or `s3://` URIs.
 
+**Seasonal training composites (`configs/storage.seasonal-training.yaml`):** the seasonal stage-1 model trains on
+the 2021 monthly composites that already exist in the sibling `landcover_usage` project (`data/composites`: 16 tiles
+x 12 months of 2021, plus the Gaza window 36RXV for 2021-2022), so nothing is copied. This storage config points only
+`composites` at that folder (`composites_src`, root `../../landcover_usage/data`, relative to the config file; edit it
+if the project lives elsewhere). Every other kind, including `classmaps`, stays in gazit's own `data/` folder, so
+nothing is ever written into `landcover_usage`. Verify the setup with
+
+```
+landcover check-composites -c configs/v1.yaml --storage configs/storage.seasonal-training.yaml
+```
+
+It confirms that the 52 phase composites (13 training tiles x the 4 months of their month set), the 36 holdout
+composites (3 tiles x 12 months) and the 24 Gaza composites (36RXV, 2021 and 2022) resolve, lists any that are
+missing, and exits 1 if there are any. The month-set assignment it uses is seeded by `sampling.seed` and balanced 5/4/4.
+
 **Class map store (`classmaps`):** finished months of `landcover mosaic --classify` are kept in a shared
 store so the same polygon, month and model is never classified twice. A `storage.yaml` that does not list
 `classmaps` resolves it to the `composites` backend under a `classmaps` path; an explicit entry wins (the example

@@ -28,6 +28,7 @@ SUBCOMMANDS = {
     "evaluate": "Evaluate predictions on held-out tiles (default) and the hand-checked test set",
     "predict": "Run windowed inference on full tiles",
 }
+CHECK_HELP = "Check that the training, holdout and Gaza composites resolve through the storage layer"
 MOSAIC_HELP = "Plan or build polygon-cropped monthly mosaics of cached composites for an area of interest"
 
 
@@ -78,6 +79,10 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "train":
             sp.add_argument("--baseline", metavar="RUN",
                             help="earlier run (id or URI); writes comparison.json of before/after CV metrics")
+    sp = sub.add_parser("check-composites", help=CHECK_HELP, description=CHECK_HELP)
+    sp.add_argument("--config", "-c", type=Path, required=True, help="YAML config file")
+    sp.add_argument("--storage", type=Path, help="storage.yaml (default: $LANDCOVER_STORAGE)")
+    sp.add_argument("--verbose", "-v", action="store_true")
     sp = sub.add_parser("mosaic", help=MOSAIC_HELP, description=MOSAIC_HELP)
     sp.add_argument("--config", "-c", type=Path, required=True, help="YAML config file")
     sp.add_argument("--storage", type=Path, help="storage.yaml (default: $LANDCOVER_STORAGE)")
@@ -274,6 +279,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.command == "mosaic":
         return run_mosaic(args, cfg)
+    if args.command == "check-composites":
+        from .composite_check import check_composites, report
+        res = check_composites(cfg)
+        print(report(res))
+        return 0 if res.ok else 1
     tiles = args.tiles or (cfg.tiles.holdout if args.command == "evaluate" else cfg.tiles.train)
     year = args.year or cfg.year
     for i, tile in enumerate(tiles, 1):
