@@ -197,6 +197,11 @@ usual and publishes the cropped class map, quality raster, stats (and refined-cl
 - `--no-publish`: still reuse from the store, but never write to it. The UI job runner passes it for months where
   a tile had no scenes, so a partial map never lands in the store. Standalone runs publish by default.
 
+The UI job runner does the same lookup **before downloading anything** for a month, with the job's pinned model.
+On a hit the month is copied into the job's results folder and marked `done` with `reused: true` (shown as a
+"reused" tag on the month row); no composites are built or cleaned up, and the job log names the store entry.
+A miss, or a damaged entry (stats without rasters), runs the month as usual.
+
 ## Area-of-interest plan (`mosaic --plan`)
 
 ```bash

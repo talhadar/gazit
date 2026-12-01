@@ -11,9 +11,11 @@ folder or an S3 prefix, default: the job's own folder); ``output_dir`` in the re
 path (local) or ``s3://`` URI. On S3 the log is appended to a local scratch file and uploaded periodically and
 at job end.
 
-Per month the runner runs, as subprocesses of the ``landcover`` CLI: ``composite`` for every tile whose
-composite is not cached, then ``mosaic --classify`` (buffered mosaic, predict classes only, mask and crop).
-Nothing from the pipeline is imported, so the runner works the same on Windows and in tests with fake steps.
+Per month the runner first looks the month up in the class map store (same polygon, pipeline version and the
+job's pinned model): a hit is copied into the results folder and the month is done (``reused: true``) without any
+download or classification. Otherwise it runs, as subprocesses of the ``landcover`` CLI: ``composite`` for every
+tile whose composite is not cached, then ``mosaic --classify`` (buffered mosaic, predict classes only, mask and
+crop). Steps run as subprocesses, so the runner works the same on Windows and in tests with fake steps.
 
 Month status: waiting, downloading (composites being built), ready (composites built, waiting for the classifier),
 classifying (mosaic + predict), done, partial (some tile had no scenes), failed, skipped.
@@ -28,15 +30,19 @@ import logging
 import os
 import queue
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from landcover import classify_month, classmap_store     # imported here, never first inside a worker thread:
+from landcover.aoi import load_aoi                       # a late import there breaks later fork() calls on macOS
 from landcover.storage import STORAGE_ENV, Ref
 
 log = logging.getLogger("landcover_ui.jobs")
@@ -503,6 +509,63 @@ class JobRunner:
                 what = "file(s)" if action == "deleted" else "cached copy(ies) (S3 objects kept)"
                 self.store.append_log(job["id"], f"cleanup {tag}: {action} {len(sizes)} {what}, freed {sum(sizes) / 1e6:.0f} MB")
 
+    # -- reuse of finished months -----------------------------------------------------------------
+    def _store_entry(self, job: dict) -> Ref | None:
+        """The class map store entry for this job's polygon and pinned model, or None (no model, store unreadable)."""
+        model = job.get("model")
+        if not model:
+            return None
+        try:
+            aoi = load_aoi(location_arg(self.store.folder(job["id"]) / "aoi.geojson"))
+            refine = model.get("refine_run") if job["options"].get("refine") else None
+            return classmap_store.entry_ref(aoi.geometry, model["run"], refine, classify_month.CLASSMAP_VERSION)
+        except Exception as e:      # reuse is an optimisation: never let it stop the job
+            self.store.append_log(job["id"], f"class map store unavailable, nothing will be reused: {e}")
+            return None
+
+    def _copy_from_store(self, entry: Ref, job: dict, year: int, month: int) -> None:
+        """Copy the month's stored files into the results folder (stats file last), local or S3."""
+        dest = self.store.results_dir(job)
+        local = dest.local_path()
+        if local is not None:
+            classmap_store.copy_entry(entry, year, month, local, job["name"])
+            return
+        with tempfile.TemporaryDirectory(prefix="reuse-") as tmp:
+            for f in classmap_store.copy_entry(entry, year, month, Path(tmp), job["name"]):
+                with (dest / f.name).write() as target:
+                    shutil.copyfile(f, target)
+
+    def _reuse_month(self, job: dict, m: dict, entry: Ref | None) -> bool:
+        """Finish the month from the class map store when it has it. True when the month is done (not saved).
+
+        No composites are built and none are cleaned up. A missing, damaged or unreadable entry is a miss.
+        """
+        if entry is None:
+            return False
+        year, month = m["year"], m["month"]
+        tag = f"{year}-{month:02d}"
+        try:
+            if not classmap_store.is_complete(entry, year, month):
+                return False
+            self._copy_from_store(entry, job, year, month)
+        except FileNotFoundError as e:      # stats without its rasters (purged by hand): classify afresh
+            self.store.append_log(job["id"], f"{tag}: ignoring damaged class map store entry ({e})")
+            return False
+        except Exception as e:
+            self.store.append_log(job["id"], f"{tag}: class map store not usable ({e!r}); running the month")
+            return False
+        with self._lock:
+            m["tiles"], m["attention"] = {}, False
+        self._record_outputs(job, m, f"{job['name']}_{year}{month:02d}")
+        with self._lock:
+            m["reused"] = True      # last, so a month that fails while reading its stats is never tagged
+        self._set(job, m, "done", "reused existing class map", save=False)
+        self.store.append_log(job["id"], f"{tag}: reused class map from {location_arg(entry)}")
+        if m["attention"]:
+            self.store.append_log(job["id"], f"ATTENTION {tag}: more than {ATTENTION_BAD_PCT:.0f}% of the "
+                                             f"polygon is nodata or fallback")
+        return True
+
     # -- one month, two lanes -----------------------------------------------------------------
     def _finish(self, job: dict, m: dict) -> None:
         """Save a month that reached a final outcome and log its summary line."""
@@ -520,6 +583,7 @@ class JobRunner:
         tag = f"{year}-{month:02d}"
         with self._lock:
             m["tiles"], m["reason"], m["attention"] = {}, None, False
+            m.pop("reused", None)
         self._set(job, m, "downloading")
         for tile in job["tiles"]:
             if self._composite_exists(tile, year, month):
@@ -543,6 +607,20 @@ class JobRunner:
         self._set(job, m, "ready")
         return True
 
+    def _record_outputs(self, job: dict, m: dict, stem: str) -> None:
+        """Fill the month's ``stats``, ``attention`` and ``outputs`` from the files now in the results folder."""
+        folder = self.store.results_dir(job)
+        stats_path = folder / f"{stem}.stats.json"
+        if stats_path.exists():
+            st = stats_path.read_json()
+            with self._lock:
+                m["stats"] = {k: st[k] for k in ("pct_clean", "pct_fallback", "pct_nodata", "pixels_in_polygon")
+                              if k in st}
+                m["attention"] = (st.get("pct_fallback", 0) + st.get("pct_nodata", 0)) > ATTENTION_BAD_PCT
+        with self._lock:
+            m["outputs"] = {k: f for k, f in (("quality", f"{stem}_quality.tif"), ("class_map", f"{stem}_class.tif"))
+                            if (folder / f).exists()}
+
     def _classify_month(self, job: dict, m: dict) -> None:
         """Classify lane: mosaic + classify a ``ready`` month, collect stats/outputs, then clean up."""
         year, month = m["year"], m["month"]
@@ -555,18 +633,8 @@ class JobRunner:
         if rc != 0:
             self._set(job, m, "failed", f"mosaic/classify failed (exit code {rc})", save=False)
             return
-        stem = f"{job['name']}_{year}{month:02d}"
-        folder = self.store.results_dir(job)
-        stats_path = folder / f"{stem}.stats.json"
-        if stats_path.exists():
-            st = stats_path.read_json()
-            with self._lock:
-                m["stats"] = {k: st[k] for k in ("pct_clean", "pct_fallback", "pct_nodata", "pixels_in_polygon")
-                              if k in st}
-                m["attention"] = (st.get("pct_fallback", 0) + st.get("pct_nodata", 0)) > ATTENTION_BAD_PCT
+        self._record_outputs(job, m, f"{job['name']}_{year}{month:02d}")
         with self._lock:
-            m["outputs"] = {k: f for k, f in (("quality", f"{stem}_quality.tif"), ("class_map", f"{stem}_class.tif"))
-                            if (folder / f).exists()}
             if missing:
                 m["status"], m["reason"] = "partial", f"no scenes for tile(s) {', '.join(missing)}"
             else:
@@ -590,6 +658,7 @@ class JobRunner:
         Always ends with a ``None`` sentinel so the consumer never waits forever.
         """
         try:
+            entry = self._store_entry(job)
             for m in job["months"]:
                 if m["status"] in FINAL_MONTH or (m["status"] == "skipped" and m.get("future")):
                     continue
@@ -597,6 +666,14 @@ class JobRunner:
                     break
                 if results_dir_problem(self.store.results_dir(job)):
                     self._set(job, m, "failed", f"output folder unavailable: {self.store.location_str(self.store.results_dir(job))}")
+                    self._finish(job, m)
+                    continue
+                try:
+                    if self._reuse_month(job, m, entry):
+                        self._finish(job, m)
+                        continue
+                except Exception as e:
+                    self._crashed(job, m, e)
                     self._finish(job, m)
                     continue
                 started = threading.Event()

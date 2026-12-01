@@ -1,5 +1,7 @@
 import json
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 import threading
 import time
@@ -688,3 +690,177 @@ def test_month_with_a_no_scenes_tile_is_mosaicked_with_no_publish(env):
     runner.run_job(new_job(store)["id"])
     flags = {int(a[a.index("--from") + 1][-2:]): "--no-publish" in a for a in fake.mosaic_args}
     assert flags == {1: False, 2: True, 3: False}
+
+
+# -- reuse of finished months from the class map store ---------------------------------------------------
+
+def seed_store(month, *, run="r1", refine=None, pct_fallback=2.0, pct_nodata=0.0, rasters=True):
+    """Put a finished month for the test polygon into the class map store, as an earlier job would have."""
+    from landcover import classmap_store
+    from landcover.aoi import parse_aoi
+    from landcover.classify_month import CLASSMAP_VERSION
+    geom = parse_aoi(AOI).geometry
+    entry = classmap_store.entry_ref(geom, run, refine, CLASSMAP_VERSION)
+    stem = f"seed_2024{month:02d}"
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp)
+        (src / f"{stem}_quality.tif").write_bytes(b"stored-quality")
+        (src / f"{stem}_class.tif").write_bytes(b"stored-class")
+        (src / f"{stem}.stats.json").write_text(json.dumps(
+            {"pct_clean": 100 - pct_fallback - pct_nodata, "pct_fallback": pct_fallback, "pct_nodata": pct_nodata,
+             "pixels_in_polygon": 777}))
+        files = sorted(src.iterdir())
+        if not rasters:
+            files = [f for f in files if f.name.endswith(".stats.json")]
+        classmap_store.publish(entry, geom, 2024, month, files)
+    return entry
+
+
+def results_of(store, job):
+    return store.results_dir(job).local_path()
+
+
+def test_month_in_the_store_is_reused_without_composites_or_mosaic(env):
+    store, build = env
+    fake, runner = build()
+    entry = seed_store(2)
+    job = runner.run_job(new_job(store)["id"])
+    assert fake.months_run("mosaic") == [(2024, 1), (2024, 3)]
+    assert {(c[2], c[3]) for c in fake.calls if c[0] == "composite"} == {(2024, 1), (2024, 3)}
+    m = job["months"][1]
+    assert (m["status"], m["reused"], m["reason"]) == ("done", True, "reused existing class map")
+    assert m["stats"] == {"pct_clean": 98.0, "pct_fallback": 2.0, "pct_nodata": 0.0, "pixels_in_polygon": 777}
+    assert m["attention"] is False
+    assert m["outputs"] == {"quality": "field_202402_quality.tif", "class_map": "field_202402_class.tif"}
+    out = results_of(store, job)
+    assert (out / "field_202402_class.tif").read_bytes() == b"stored-class"
+    assert (out / "field_202402.stats.json").exists()
+    assert job["status"] == "done" and job["summary"]["done"] == 3
+    assert not job["months"][0].get("reused")
+    log = (store.folder(job["id"]).local_path() / "job.log").read_text()
+    assert f"2024-02: reused class map from {entry.local_path()}" in log
+
+
+def test_reused_month_does_not_run_composite_cleanup(env):
+    store, build = env
+    fake, runner = build()
+    seed_store(2)
+    runner.run_job(new_job(store)["id"])
+    assert {(y, m) for _, y, m in fake.deleted} == {(2024, 1), (2024, 3)}
+
+
+def test_month_flagged_for_attention_is_reused_and_keeps_its_flag(env):
+    store, build = env
+    fake, runner = build()
+    seed_store(2, pct_fallback=25.0, pct_nodata=5.0)
+    job = runner.run_job(new_job(store)["id"])
+    m = job["months"][1]
+    assert m["reused"] is True and m["status"] == "done" and m["attention"] is True
+    assert job["summary"]["attention"] == 1
+
+
+def test_months_without_an_entry_run_exactly_as_before(env):
+    store, build = env
+    fake, runner = build()
+    seed_store(2)
+    job = runner.run_job(new_job(store)["id"])
+    for i in (0, 2):
+        m = job["months"][i]
+        assert m["status"] == "done" and not m.get("reused") and m["reason"] is None
+    assert all("--no-publish" not in a for a in fake.mosaic_args)
+
+
+def test_a_different_model_does_not_hit(env):
+    store, build = env
+    fake, runner = build()
+    seed_store(2, run="some-other-run")
+    job = runner.run_job(new_job(store)["id"])
+    assert fake.months_run("mosaic") == [(2024, 1), (2024, 2), (2024, 3)]
+    assert not job["months"][1].get("reused")
+
+
+def test_refined_jobs_look_up_the_refined_model_key(env):
+    store, build = env
+    fake, runner = build()
+    seed_store(2, refine="ref1")
+    plain = runner.run_job(new_job(store, name="plain")["id"])
+    assert not plain["months"][1].get("reused")           # an unrefined job must not take a refined map
+    job = store.create(AOI, make_plan(), name="fine", config="cfg.yaml", options={"refine": True},
+                       model={"run": "r1", "config": "v2.yaml", "refine_run": "ref1", "builtup_config": "b.yaml"})
+    done = runner.run_job(job["id"])
+    assert done["months"][1]["reused"] is True
+
+
+def test_jobs_without_a_model_never_reuse(env):
+    store, build = env
+    fake, runner = build()
+    seed_store(2)
+    job = store.create(AOI, make_plan(), name="field", config="cfg.yaml")
+    runner.run_job(job["id"])
+    assert fake.months_run("mosaic") == [(2024, 1), (2024, 2), (2024, 3)]
+
+
+def test_damaged_store_entry_is_a_miss(env):
+    store, build = env
+    fake, runner = build()
+    seed_store(2, rasters=False)                          # stats file without its rasters
+    job = runner.run_job(new_job(store)["id"])
+    assert fake.months_run("mosaic") == [(2024, 1), (2024, 2), (2024, 3)]
+    assert job["months"][1]["status"] == "done" and not job["months"][1].get("reused")
+
+
+def test_reuse_survives_deleting_the_job_that_produced_the_entry(env):
+    store, build = env
+    fake, runner = build()
+    seed_store(2)
+    first = runner.run_job(new_job(store, name="first")["id"])
+    shutil.rmtree(store.folder(first["id"]).local_path())
+    second = runner.run_job(new_job(store, name="second")["id"])
+    assert second["months"][1]["reused"] is True
+    assert (results_of(store, second) / "second_202402_class.tif").read_bytes() == b"stored-class"
+
+
+def test_reuse_works_across_names_and_results_folders(env, tmp_path):
+    store, build = env
+    fake, runner = build()
+    seed_store(2)
+    out = tmp_path / "elsewhere"
+    out.mkdir()
+    job = runner.run_job(new_job(store, name="renamed", output_parent=out)["id"])
+    assert job["months"][1]["reused"] is True
+    assert (out / job["id"] / "renamed_202402_class.tif").exists()
+
+
+def test_resume_leaves_reused_months_alone(env):
+    store, build = env
+    fake, runner = build(fail_mosaic={(2024, 3)})
+    seed_store(2)
+    job = runner.run_job(new_job(store)["id"])
+    assert job["status"] == "failed"
+    stamp = (results_of(store, job) / "field_202402_class.tif").stat().st_mtime_ns
+    fake.fail_mosaic.clear()
+    again = runner.run_job(job["id"])
+    assert again["status"] == "done" and again["months"][1]["reused"] is True
+    assert (results_of(store, again) / "field_202402_class.tif").stat().st_mtime_ns == stamp
+    log = (store.folder(job["id"]).local_path() / "job.log").read_text()
+    assert log.count("reused class map from") == 1
+
+
+def test_job_record_after_reuse_is_saved_to_disk(env):
+    store, build = env
+    fake, runner = build()
+    seed_store(1)
+    runner.run_job(new_job(store)["id"])
+    saved = store.load(store.list()[0]["id"])
+    assert saved["months"][0]["reused"] is True and saved["months"][0]["status"] == "done"
+
+
+def test_month_whose_stored_stats_are_unreadable_fails_untagged(env):
+    store, build = env
+    fake, runner = build()
+    entry = seed_store(2)
+    (entry / "202402.stats.json").write_text("not json")
+    job = runner.run_job(new_job(store)["id"])
+    m = job["months"][1]
+    assert m["status"] == "failed" and not m.get("reused")
+    assert [x["status"] for x in (job["months"][0], job["months"][2])] == ["done", "done"]

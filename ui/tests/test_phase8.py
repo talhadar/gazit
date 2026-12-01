@@ -187,3 +187,9 @@ def test_page_ships_the_viewer_controls(job):
     assert 'id="v-alpha"' in html and 'value="60"' in html           # alpha defaults to 60%
     js = job.get("/static/app.js").text
     assert "ALPHA_STEP = 10" in js and "Sentinel-2" not in js and '"s2"' not in js
+
+
+def test_job_month_rows_tag_reused_months(job):
+    js = job.get("/static/app.js").text
+    assert 'm.reused' in js and '"tag-reused"' in js and '"reused"' in js
+    assert ".tag-reused" in job.get("/static/app.css").text

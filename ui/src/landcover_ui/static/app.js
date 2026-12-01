@@ -928,7 +928,7 @@
       const bits = [];
       if (m.attention && m.stats) bits.push(`⚠ ${(m.stats.pct_fallback + m.stats.pct_nodata).toFixed(0)}% fallback or missing`);
       else if (m.stats) bits.push(`${m.stats.pct_clean.toFixed(0)}% clean`);
-      if (m.reason) bits.push(m.reason);
+      if (m.reason && !m.reused) bits.push(m.reason);      // the "reused" tag says it
       if (hasResult(m)) {
         li.classList.add("viewable"); li.tabIndex = 0; li.title = "Open this month in the viewer";
         bits.push("view ›");
@@ -936,7 +936,10 @@
         li.addEventListener("click", open);
         li.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
       }
-      li.append(el("span", "", `${m.year}-${String(m.month).padStart(2, "0")}`), st, el("span", "why", bits.join(" · ")));
+      const why = el("span", "why");
+      if (m.reused) { const tag = el("em", "tag-reused", "reused"); tag.title = m.reason || "reused existing class map"; why.append(tag); }
+      why.append(bits.join(" · "));
+      li.append(el("span", "", `${m.year}-${String(m.month).padStart(2, "0")}`), st, why);
       return li;
     }));
   }

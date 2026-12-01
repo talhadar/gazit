@@ -282,6 +282,7 @@ select:disabled { opacity: .45; cursor: not-allowed; }
 .mrows .st[data-s="downloading"] { color: var(--accent-2); }
 .mrows .st[data-s="classifying"], .mrows .st[data-s="running"] { color: var(--accent); }
 .mrows .why { color: var(--ink-2); word-break: break-word; }
+.mrows .tag-reused { font-style: normal; font-size: 9.5px; letter-spacing: .08em; text-transform: uppercase; padding: 1px 6px; margin-right: 6px; border-radius: 999px; color: var(--accent-2); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-2) 55%, transparent) inset; }
 .mrows li[data-attn="1"] .why { color: var(--redundant); }
 .logbox { margin: 0; max-height: 220px; overflow: auto; padding: 10px 12px; background: #040706; border: 1px solid var(--rule); border-radius: 10px; font: 11px/1.5 var(--mono); color: #b9c8c0; white-space: pre-wrap; word-break: break-all; scrollbar-width: thin; }
 .logbox:empty::before { content: "log is empty"; color: var(--ink-2); font-style: italic; }

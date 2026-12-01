@@ -12,7 +12,7 @@ from landcover.paths import location
 from landcover.storage import KINDS, STORAGE_ENV
 from landcover_ui import jobs as J
 from landcover_ui.jobs import JobError, JobRunner, JobStore, child_env, validate_output_parent
-from ui.tests.test_jobs import AOI, make_plan, new_job
+from ui.tests.test_jobs import AOI, make_plan, new_job, seed_store
 
 BUCKET = "ui-bucket"
 
@@ -97,6 +97,21 @@ def test_results_on_an_s3_prefix_and_all_jobs_listed_regardless(s3, tmp_path):
     assert store.load(on_s3["id"])["months"][0]["outputs"] == {"quality": "remote_202401_quality.tif",
                                                                "class_map": "remote_202401_class.tif"}
     assert {j["id"] for j in store.list()} == {on_s3["id"], on_disk["id"], default["id"]}
+
+
+def test_reused_month_is_uploaded_to_an_s3_results_prefix(s3):
+    store = JobStore()
+    ex = WritingExecutor()
+    seed_store(2)
+    job = new_job(store, output_parent=f"s3://{BUCKET}/results")
+    done = runner_for(store, ex).run_job(job["id"])
+    m = done["months"][1]
+    assert m["reused"] is True and m["status"] == "done" and m["stats"]["pixels_in_polygon"] == 777
+    prefix = f"results/{job['id']}/"
+    assert {f"{prefix}field_202402_class.tif", f"{prefix}field_202402_quality.tif",
+            f"{prefix}field_202402.stats.json"} <= set(keys(s3, prefix))
+    assert len(ex.out_dirs) == 2                              # months 1 and 3 still ran their mosaic
+    assert s3.get_object(Bucket=BUCKET, Key=f"{prefix}field_202402_class.tif")["Body"].read() == b"stored-class"
 
 
 def test_unwritable_destination_is_rejected_up_front(s3):
