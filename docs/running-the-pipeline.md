@@ -237,6 +237,25 @@ with a complete entry are `reused: true` in `/api/plan`, their composites drop o
 prompt and the credentials check, and the summary carries `months` and `reused_months`. The plan is a preview; the
 runner decides again when it runs.
 
+## Seasonal jobs (anchor + lag composites)
+
+A seasonal stage-1 run (`kind: seasonal`) classifies month M from M and the composites 3, 6 and 9 months earlier
+(its `lag_offsets`). The UI offers a seasonal run as a model only after it passed acceptance (`acceptance.pass` in its
+`comparison.json`); otherwise jobs keep using the newest single-image run. For a seasonal model:
+
+- **Plan** (`/api/plan` when the newest model is seasonal): every past month also lists its lag composites. Each
+  tile-month appears once however many months need it (`roles`: `anchor` / `lag`, `needed_by`); `lag_months` are the
+  months that are lags only. The preview shows them as slim cells and counts lag composites cached / to build / reused.
+- **Fetch order**: a lag is reused when cached, else built. A month with no scenes falls back to M-k-1, then M-k+1; if
+  none works the month fails with `no usable lag composite for M-k (...)`. A month with no anchor scenes is skipped
+  before any lag is fetched. The lags used are recorded per month (`lags`) and in the map's `.json` (`lag_months`).
+- **Cleanup** ("don't keep composites"): a composite is deleted only when no month still to run needs it (as anchor, lag
+  or lag fallback). Lag composites that existed before the job and are not one of its months are never deleted.
+- **Class map store**: keyed by run id, so a seasonal and a single-image map of one month never reuse each other.
+- `mosaic --classify --lag-months YYYYMM YYYYMM YYYYMM` classifies one month with the given lags (offset order).
+
+Single-image jobs are unchanged. Set `LANDCOVER_SEASONAL_CONFIG` to override `v2/configs/seasonal.yaml`.
+
 ## Area-of-interest plan (`mosaic --plan`)
 
 ```bash

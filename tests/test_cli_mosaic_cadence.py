@@ -107,3 +107,35 @@ def test_reuse_flags_need_classify(tmp_path, capsys):
     args = build_parser().parse_args(["mosaic", "-c", "u.yaml", "--area", str(area), "--to", "2024-01",
                                       "--from", "2024-01", "--out-dir", str(tmp_path / "o"), "--no-reuse"])
     assert run_mosaic(args, None) == 2 and "--classify" in capsys.readouterr().err
+
+
+def test_lag_months_reach_classify_month_and_need_classify_and_one_month(tmp_path, monkeypatch, capsys):
+    from landcover import classify_month as cm
+    from landcover.cli import run_mosaic
+    seen = []
+
+    def fake(aoi, tiles, year, month, out_dir, name, predictor, **kw):
+        seen.append(kw)
+        return cm.ClassifiedMonth(out_dir / "q.tif", out_dir / "c.tif", out_dir / "s.json", {})
+
+    monkeypatch.setattr(cm, "classify_month", fake)
+    monkeypatch.setattr(cm, "v2_predictor", lambda *a, **k: object())
+    area = tmp_path / "a.geojson"
+    area.write_text(json.dumps(AREA), encoding="utf-8")
+    base = ["mosaic", "-c", "u.yaml", "--area", str(area), "--from", "2022-01", "--to", "2022-01",
+            "--out-dir", str(tmp_path / "out")]
+    seasonal = ["--classify", "--model-run", "runs/s1", "--model-config", "v2.yaml",
+                "--lag-months", "202110", "202107", "202104"]
+    assert run_mosaic(build_parser().parse_args(base + seasonal), None) == 0
+    assert seen[-1]["lag_months"] == [(2021, 10), (2021, 7), (2021, 4)]
+    run_mosaic(build_parser().parse_args(base + ["--classify", "--model-run", "r", "--model-config", "v2.yaml"]), None)
+    assert seen[-1]["lag_months"] is None                                  # single-image jobs: nothing changes
+    assert run_mosaic(build_parser().parse_args(base + ["--lag-months", "202110"]), None) == 2
+    assert "--classify" in capsys.readouterr().err
+    two = ["mosaic", "-c", "u.yaml", "--area", str(area), "--from", "2022-01", "--to", "2022-02",
+           "--out-dir", str(tmp_path / "out2")]
+    assert run_mosaic(build_parser().parse_args(two + seasonal), None) == 2
+    assert "one month" in capsys.readouterr().err
+    bad = [a if a != "202110" else "2021-10" for a in seasonal]
+    assert run_mosaic(build_parser().parse_args(base + bad), None) == 2
+    assert "YYYYMM" in capsys.readouterr().err

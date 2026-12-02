@@ -39,7 +39,8 @@ DAY_BAND, QUALITY_BAND = 6, 7  # 1-based bands of the buffered image
 CLASSMAP_VERSION = 1
 PREDICT_BUFFER_PX = 16  # the model's feature halo (15 px) plus one pixel of margin
 # A predictor takes (buffered image, month, work dir) and returns the class map it wrote (+ optional manifest).
-Predictor = Callable[[Path, int, Path], Path]
+# A seasonal predictor also takes ``lags``: the buffered lag mosaics, in the run's lag-offset order.
+Predictor = Callable[..., Path]
 
 
 class ClassifyError(RuntimeError):
@@ -58,14 +59,18 @@ class ClassifiedMonth:
 
 def v2_predictor(model_run: "str | Path", v2_config: Path, *, refine_run: "str | Path | None" = None,
                  builtup_config: Path | None = None, workers: int | None = None) -> Predictor:
-    """Predictor that runs ``python -m landcover_v2 predict --classes-only`` in a subprocess."""
+    """Predictor that runs ``python -m landcover_v2 predict --classes-only`` in a subprocess.
+
+    Called with ``lags`` (seasonal runs) it passes them as ``--lags``, in order."""
     v2_src = Path(__file__).resolve().parents[2] / "v2" / "src"
 
-    def run(image: Path, month: int, out_dir: Path) -> Path:
+    def run(image: Path, month: int, out_dir: Path, lags: "list[Path] | None" = None) -> Path:
         cmd = [sys.executable, "-m", "landcover_v2", "predict", "--config", str(v2_config), "--run", str(model_run),
                "--image", str(image), "--month", str(month), "--out-dir", str(out_dir), "--classes-only", "--force"]
         if workers:
             cmd += ["--workers", str(workers)]
+        if lags:
+            cmd += ["--lags", *map(str, lags)]
         if refine_run:
             cmd += ["--refine-run", str(refine_run)]
             if builtup_config:
@@ -147,7 +152,7 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
                    predictor: Predictor, *, composite_for=composite_path,
                    buffer_px: int = PREDICT_BUFFER_PX, model_run: "str | Path | None" = None,
                    refine_run: "str | Path | None" = None, reuse: bool = True,
-                   publish: bool = True) -> ClassifiedMonth:
+                   publish: bool = True, lag_months: "list[tuple[int, int]] | None" = None) -> ClassifiedMonth:
     """Mosaic (buffered, unmasked), predict, then crop both outputs to the polygon.
 
     Writes ``<name>_YYYYMM_quality.tif``, ``<name>_YYYYMM_class.tif`` and ``<name>_YYYYMM.stats.json`` into ``out_dir``;
@@ -157,6 +162,10 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
     ``CLASSMAP_VERSION`` and model is copied into ``out_dir`` instead of classified (``reuse=False`` skips that
     lookup), and a freshly classified month is published to it (``publish=False`` never writes the store, e.g.
     for a partial month).
+
+    ``lag_months`` ((year, month) in the seasonal run's lag-offset order) makes the month seasonal: each lag is
+    mosaicked onto the anchor's buffered grid and handed to the predictor, and the lag months are recorded in the
+    stats. The store key is the run id, so a seasonal and a single-image map of one month never collide.
     """
     out_dir = Path(out_dir)
     stem = f"{name}_{year}{month:02d}"
@@ -176,7 +185,13 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
     work.mkdir(parents=True, exist_ok=True)
     buffered = mosaic_month(aoi, tiles, year, month, work / f"{stem}.tif", mask=False, buffer_px=buffer_px,
                             composite_for=composite_for)
-    pred = Path(predictor(buffered.image, month, work))
+    lag_images = []
+    for ly, lm in lag_months or []:
+        lag = mosaic_month(aoi, tiles, ly, lm, work / "lags" / f"{name}_{ly}{lm:02d}.tif", mask=False,
+                           buffer_px=buffer_px, composite_for=composite_for)
+        lag_images.append(lag.image)
+    pred = Path(predictor(buffered.image, month, work, lags=lag_images) if lag_images
+                else predictor(buffered.image, month, work))
     if not pred.exists():
         raise ClassifyError(f"predictor returned {pred}, which does not exist")
 
@@ -192,6 +207,8 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
         manifest.write_text(json.dumps(meta, indent=2))
 
     stats = dict(buffered.stats, width=w, height=h, buffer_px=0, masked=True, classified=True)
+    if lag_months:
+        stats["lag_months"] = [f"{ly}{lm:02d}" for ly, lm in lag_months]
     stats_path = out_dir / f"{stem}.stats.json"
     stats_path.write_text(json.dumps(stats, indent=1))
     if entry is not None and publish:

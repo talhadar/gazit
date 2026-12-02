@@ -23,6 +23,7 @@ import shapely
 from shapely.ops import unary_union
 from shapely.validation import make_valid
 
+from .lags import lag_months
 from .paths import composite_path
 
 GRID_PATH = Path(__file__).parent / "data" / "tile_grid.geojson"
@@ -383,10 +384,16 @@ def safe_name(name: str) -> str:
 
 def build_plan(aoi: Aoi, end: str | date, every_months: int = 1, start: str | date | None = None,
                name: str | None = None, today: date | None = None,
-               grid: tuple[GridTile, ...] | None = None, is_cached=None) -> dict:
+               grid: tuple[GridTile, ...] | None = None, is_cached=None,
+               lag_offsets: "list[int] | None" = None) -> dict:
     """The tile-by-month plan as a JSON-able dict.
 
     ``is_cached(tile, year, month) -> bool`` defaults to checking for the full-tile composite on disk.
+
+    With ``lag_offsets`` (a seasonal model) every past month also needs the composites that many months
+    earlier. They are listed once per tile and month, whatever number of months need them: each composite
+    carries its ``roles`` (``anchor`` / ``lag``) and ``needed_by`` (the anchor months that use it as a lag),
+    and the plan lists ``lag_months`` (the months that are lags only).
     """
     is_cached = is_cached or (lambda t, y, m: composite_path(t, y, m).exists())
     months = month_plan(end, every_months, start, today)
@@ -401,16 +408,36 @@ def build_plan(aoi: Aoi, end: str | date, every_months: int = 1, start: str | da
     for e in months:
         if e.future:
             warnings.append(f"{e.year}-{e.month:02d} is in the future and cannot have data")
+    needed_by: dict[tuple[int, int], list[list[int]]] = {}     # lag month -> anchor months using it
+    if lag_offsets:
+        for e in months:
+            if not e.future:
+                for ym in lag_months(e.year, e.month, lag_offsets):
+                    needed_by.setdefault(ym, []).append([e.year, e.month])
+    anchor_ym = {(e.year, e.month): e for e in months}
+    cols = sorted(set(anchor_ym) | set(needed_by))
     composites = []
     for t in sel.selected:
-        for e in months:
-            status = "future" if e.future else ("cached" if is_cached(t.name, e.year, e.month) else "to_download")
-            composites.append({"tile": t.name, "year": e.year, "month": e.month, "status": status})
+        for y, m in cols:
+            e = anchor_ym.get((y, m))
+            future = e is not None and e.future
+            status = "future" if future else ("cached" if is_cached(t.name, y, m) else "to_download")
+            c = {"tile": t.name, "year": y, "month": m, "status": status}
+            if lag_offsets:
+                c["roles"] = (["anchor"] if e is not None else []) + (["lag"] if (y, m) in needed_by else [])
+                c["needed_by"] = needed_by.get((y, m), [])
+            composites.append(c)
     cached = sum(c["status"] == "cached" for c in composites)
     todo = sum(c["status"] == "to_download" for c in composites)
     future = sum(c["status"] == "future" for c in composites)
     summary = {"composites": cached + todo, "cached": cached, "to_build": todo, "future": future}
     line = f"{summary['composites']} composites, {cached} cached, {todo} to build"
+    if lag_offsets:
+        lag = [c for c in composites if "lag" in c["roles"]]
+        summary.update(lag_composites=len(lag), lag_cached=sum(c["status"] == "cached" for c in lag),
+                       lag_to_build=sum(c["status"] == "to_download" for c in lag))
+        line += (f" (including {summary['lag_composites']} lag composites: {summary['lag_cached']} cached, "
+                 f"{summary['lag_to_build']} to build)")
     if future:
         line += f", {future} in the future (skipped)"
     c = aoi.geometry.centroid
@@ -427,6 +454,9 @@ def build_plan(aoi: Aoi, end: str | date, every_months: int = 1, start: str | da
         "months": [{"year": e.year, "month": e.month, "future": e.future} for e in months],
         "months_by_year": {str(y): ms for y, ms in months_by_year(months).items()},
         "composites": composites,
+        **({"lag_offsets": list(lag_offsets),
+            "lag_months": [{"year": y, "month": m} for y, m in sorted(needed_by) if (y, m) not in anchor_ym]}
+           if lag_offsets else {}),
         "summary": summary,
         "summary_text": line,
         "warnings": warnings,

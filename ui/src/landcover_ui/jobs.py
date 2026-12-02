@@ -15,7 +15,11 @@ Per month the runner first looks the month up in the class map store (same polyg
 job's pinned model): a hit is copied into the results folder and the month is done (``reused: true``) without any
 download or classification. Otherwise it runs, as subprocesses of the ``landcover`` CLI: ``composite`` for every
 tile whose composite is not cached, then ``mosaic --classify`` (buffered mosaic, predict classes only, mask and
-crop). Steps run as subprocesses, so the runner works the same on Windows and in tests with fake steps.
+crop). A seasonal model (``model.lag_offsets``) also needs, per month M, the composites M-k: each is reused when
+cached, otherwise built, falling back to M-k-1 then M-k+1 when a month has no scenes (the month fails with the reason
+when none works). The lag months used go to ``mosaic --lag-months`` and are recorded in the month's ``lags``.
+Cleanup then keeps any composite a month that is still to run may need (as its anchor, a lag or a lag fallback).
+Steps run as subprocesses, so the runner works the same on Windows and in tests with fake steps.
 
 Month status: waiting, downloading (composites being built), ready (composites built, waiting for the classifier),
 classifying (mosaic + predict), done, partial (some tile had no scenes), failed, skipped.
@@ -43,6 +47,7 @@ from typing import Callable
 
 from landcover import classify_month, classmap_store     # imported here, never first inside a worker thread:
 from landcover.aoi import load_aoi                       # a late import there breaks later fork() calls on macOS
+from landcover.lags import lag_candidates
 from landcover.storage import STORAGE_ENV, Ref
 
 log = logging.getLogger("landcover_ui.jobs")
@@ -437,6 +442,9 @@ class JobRunner:
         self._composite_delete = composite_delete or _default_composite_delete
         self.cancel_event = threading.Event()
         self._lock = threading.RLock()   # guards every change and save of the job record
+        self._unfinished: set[tuple[int, int]] = set()   # months of the running job that have no outcome yet
+        self._freed: set[tuple[int, int]] = set()        # composite months already cleaned up in this run
+        self._built: set[tuple[int, int]] = set()        # lag composite months this run built (its own to clean up)
 
     def _save(self, job: dict) -> None:
         with self._lock:
@@ -478,7 +486,13 @@ class JobRunner:
             argv += ["--profile", job["profile"]]
         return argv
 
-    def mosaic_argv(self, job: dict, year: int, month: int, *, publish: bool = True) -> list:
+    @staticmethod
+    def lag_offsets(job: dict) -> list[int]:
+        """The seasonal model's lag offsets, or ``[]`` for a single-image job."""
+        return list((job.get("model") or {}).get("lag_offsets") or [])
+
+    def mosaic_argv(self, job: dict, year: int, month: int, *, publish: bool = True,
+                    lags: "list[str] | None" = None) -> list:
         folder = self.store.folder(job["id"])
         ym = f"{year}-{month:02d}"
         argv = self._cli("mosaic", "--config", job["config"], "--area", location_arg(folder / "aoi.geojson"),
@@ -491,23 +505,55 @@ class JobRunner:
                 argv += ["--refine-run", model["refine_run"]]
                 if model.get("builtup_config"):
                     argv += ["--builtup-config", model["builtup_config"]]
+            if lags:
+                argv += ["--lag-months", *lags]
             if not publish:     # a partial month (a tile had no scenes) must never become a class map store entry
                 argv.append("--no-publish")
         return argv
 
-    def _cleanup(self, job: dict, year: int, month: int) -> None:
-        """Free the month's composites once its class map exists: delete local ones, evict cache copies of S3 ones."""
-        tag = f"{year}-{month:02d}"
-        try:
-            gone = self._composite_delete(job["tiles"], year, month)
-        except OSError as e:
-            self.store.append_log(job["id"], f"could not delete composites {tag}: {e}")
-            return
-        for action in ("deleted", "evicted"):
-            sizes = [size for _, size, a in gone if a == action]
-            if sizes:
-                what = "file(s)" if action == "deleted" else "cached copy(ies) (S3 objects kept)"
-                self.store.append_log(job["id"], f"cleanup {tag}: {action} {len(sizes)} {what}, freed {sum(sizes) / 1e6:.0f} MB")
+    def _cleanup_targets(self, job: dict, m: dict) -> list[tuple[int, int]]:
+        """The composite months to free once month ``m`` has its class map.
+
+        Single-image: the month itself. Seasonal: the month and its lag months, except what a month still to run
+        needs (its anchor, its lags and their fallbacks) and what this run already freed. Lag composites that were
+        there before the job and are not part of it are never deleted.
+        """
+        key = (m["year"], m["month"])
+        offsets = self.lag_offsets(job)
+        if not offsets:
+            return [key]
+        planned = {(x["year"], x["month"]) for x in job["months"]}
+        mine = {key}
+        for lag in m.get("lags", []):
+            ym = (int(lag["month"][:4]), int(lag["month"][4:]))
+            if ym in self._built or ym in planned:
+                mine.add(ym)
+        with self._lock:
+            needed: set[tuple[int, int]] = set()
+            for u in job["months"]:
+                uk = (u["year"], u["month"])
+                if uk in self._unfinished and uk != key:
+                    needed.add(uk)
+                    for k in offsets:
+                        needed.update(lag_candidates(*uk, k))
+            return sorted(mine - needed - self._freed)
+
+    def _cleanup(self, job: dict, m: dict) -> None:
+        """Free the composites once the month's class map exists: delete local ones, evict cache copies of S3 ones."""
+        for year, month in self._cleanup_targets(job, m):
+            tag = f"{year}-{month:02d}"
+            try:
+                gone = self._composite_delete(job["tiles"], year, month)
+            except OSError as e:
+                self.store.append_log(job["id"], f"could not delete composites {tag}: {e}")
+                continue
+            with self._lock:
+                self._freed.add((year, month))
+            for action in ("deleted", "evicted"):
+                sizes = [size for _, size, a in gone if a == action]
+                if sizes:
+                    what = "file(s)" if action == "deleted" else "cached copy(ies) (S3 objects kept)"
+                    self.store.append_log(job["id"], f"cleanup {tag}: {action} {len(sizes)} {what}, freed {sum(sizes) / 1e6:.0f} MB")
 
     # -- reuse of finished months -----------------------------------------------------------------
     def _store_entry(self, job: dict) -> Ref | None:
@@ -569,6 +615,8 @@ class JobRunner:
     # -- one month, two lanes -----------------------------------------------------------------
     def _finish(self, job: dict, m: dict) -> None:
         """Save a month that reached a final outcome and log its summary line."""
+        with self._lock:
+            self._unfinished.discard((m["year"], m["month"]))
         self._save(job)
         self.store.append_log(job["id"], f"{m['year']}-{m['month']:02d}: {m['status']}"
                                          + (f" ({m['reason']})" if m["reason"] else ""))
@@ -584,6 +632,7 @@ class JobRunner:
         with self._lock:
             m["tiles"], m["reason"], m["attention"] = {}, None, False
             m.pop("reused", None)
+            m.pop("lags", None)
         self._set(job, m, "downloading")
         for tile in job["tiles"]:
             if self._composite_exists(tile, year, month):
@@ -604,7 +653,63 @@ class JobRunner:
         if all(s == "no_scenes" for s in m["tiles"].values()):
             self._set(job, m, "skipped", "no scenes available for any tile", save=False)
             return False
+        if self.lag_offsets(job) and not self._fetch_lags(job, m):
+            return False
         self._set(job, m, "ready")
+        return True
+
+    def _ensure_composites(self, job: dict, m: dict, year: int, month: int, label: str) -> tuple[str, str]:
+        """Make sure every tile has the composite of (year, month): reuse the cached ones, build the rest.
+
+        ("ok", "") when all tiles have it, ("no_scenes", tile) at the first tile with no scenes (the rest are not
+        built: the month is unusable as a lag anyway), ("failed", reason) when a build step fails, ("cancelled", "").
+        """
+        tag = f"{year}-{month:02d}"
+        for tile in job["tiles"]:
+            if self._composite_exists(tile, year, month):
+                continue
+            rc = self._step(job, f"composite {tile} {tag} ({label})", self.composite_argv(job, tile, year, month),
+                            prefix=f"dl {m['year']}-{m['month']:02d}")
+            if self.cancel_event.is_set():
+                return "cancelled", ""
+            if rc != 0:
+                return "failed", f"composite for tile {tile} {tag} ({label}) failed (exit code {rc})"
+            if not self._composite_exists(tile, year, month):
+                return "no_scenes", tile
+            with self._lock:
+                self._built.add((year, month))
+        return "ok", ""
+
+    def _fetch_lags(self, job: dict, m: dict) -> bool:
+        """Seasonal jobs: have the lag composites (M-k, else M-k-1, else M-k+1 for each offset) and record them.
+
+        True when every lag has a usable month. Otherwise the month is finalised as failed (status set, not saved)
+        with the reason, and False is returned; on cancel the month is left as it is.
+        """
+        year, month = m["year"], m["month"]
+        lags = []
+        for k in self.lag_offsets(job):
+            candidates = lag_candidates(year, month, k)
+            for i, (ly, lm) in enumerate(candidates):
+                outcome, detail = self._ensure_composites(job, m, ly, lm, f"lag M-{k}" if i == 0 else f"lag M-{k}, fallback")
+                if outcome == "cancelled":
+                    return False
+                if outcome == "failed":
+                    with self._lock:
+                        m["status"], m["reason"] = "failed", detail
+                    return False
+                if outcome == "ok":
+                    lags.append({"offset": k, "month": f"{ly}{lm:02d}", "fallback": i > 0})
+                    break
+            else:
+                names = [f"{y}-{mo:02d}" for y, mo in candidates]
+                with self._lock:
+                    m["status"] = "failed"
+                    m["reason"] = (f"no usable lag composite for M-{k} ({names[0]}): "
+                                   f"no scenes for {names[0]}, {names[1]} or {names[2]}")
+                return False
+        with self._lock:
+            m["lags"] = lags
         return True
 
     def _record_outputs(self, job: dict, m: dict, stem: str) -> None:
@@ -626,7 +731,8 @@ class JobRunner:
         year, month = m["year"], m["month"]
         tag = f"{year}-{month:02d}"
         missing = [t for t, s in m["tiles"].items() if s == "no_scenes"]
-        rc = self._step(job, f"mosaic {tag}", self.mosaic_argv(job, year, month, publish=not missing),
+        lags = [x["month"] for x in m.get("lags", [])]
+        rc = self._step(job, f"mosaic {tag}", self.mosaic_argv(job, year, month, publish=not missing, lags=lags),
                         prefix=f"cls {tag}")
         if self.cancel_event.is_set():
             return
@@ -641,7 +747,7 @@ class JobRunner:
                 m["status"] = "done"
         if (m["status"] in FINAL_MONTH and not job["options"].get("keep_composites")
                 and not self.cancel_event.is_set()):     # a cancelled job keeps every composite
-            self._cleanup(job, year, month)
+            self._cleanup(job, m)
         if m["attention"]:
             self.store.append_log(job["id"], f"ATTENTION {tag}: more than {ATTENTION_BAD_PCT:.0f}% of the "
                                              f"polygon is nodata or fallback")
@@ -747,6 +853,10 @@ class JobRunner:
             self.store.sync_log(job_id)
 
     def _run(self, job_id: str, job: dict) -> dict:
+        with self._lock:
+            self._freed, self._built = set(), set()
+            self._unfinished = {(m["year"], m["month"]) for m in job["months"]
+                                if m["status"] not in FINAL_MONTH and not (m["status"] == "skipped" and m.get("future"))}
         handoff: queue.Queue = queue.Queue()
         producer = threading.Thread(target=self._produce, args=(job, handoff), name="job-download", daemon=True)
         producer.start()

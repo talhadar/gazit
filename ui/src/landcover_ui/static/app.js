@@ -418,22 +418,32 @@
   function renderMatrix(plan) {
     const t = $("matrix");
     t.replaceChildren();
-    const months = plan.months;
+    // a seasonal plan also shows the months that are only lags (italic header, slimmer cells), in date order
+    const months = [...plan.months.map((m) => ({ ...m, lag: false })),
+      ...(plan.lag_months || []).map((m) => ({ year: m.year, month: m.month, future: false, lag: true }))]
+      .sort((a, b) => a.year - b.year || a.month - b.month);
     const head1 = el("tr"), head2 = el("tr");
     head1.appendChild(el("th")); head2.appendChild(el("th"));
     const years = [];
     for (const m of months) { const last = years[years.length - 1]; if (last && last.y === m.year) last.n++; else years.push({ y: m.year, n: 1 }); }
     for (const y of years) { const th = el("th", "yr", String(y.y)); th.colSpan = y.n; head1.appendChild(th); }
-    for (const m of months) head2.appendChild(el("th", "", MONTHS[m.month - 1]));
+    for (const m of months) {
+      const th = el("th", m.lag ? "lagcol" : "", MONTHS[m.month - 1]);
+      if (m.lag) th.title = "needed only as a lag composite";
+      head2.appendChild(th);
+    }
     t.append(head1, head2);
     const by = new Map(plan.composites.map((c) => [`${c.tile}|${c.year}|${c.month}`, c.status]));
+    const roles = new Map(plan.composites.map((c) => [`${c.tile}|${c.year}|${c.month}`, c.roles || []]));
     for (const tile of plan.tiles.selected) {
       const tr = el("tr");
       tr.appendChild(el("th", "tile", tile.tile));
       for (const m of months) {
         const st = by.get(`${tile.tile}|${m.year}|${m.month}`) || "future";
-        const td = el("td"); const c = el("i", `cell ${st}`);
-        td.title = `${tile.tile} · ${MONTHS[m.month - 1]} ${m.year} · ${st === "to_download" ? "to build" : st}`;
+        const td = el("td", m.lag ? "lagcol" : ""); const c = el("i", `cell ${st}`);
+        const r = roles.get(`${tile.tile}|${m.year}|${m.month}`) || [];
+        const what = r.length ? ` · ${r.join(" + ")}` : "";
+        td.title = `${tile.tile} · ${MONTHS[m.month - 1]} ${m.year}${what} · ${st === "to_download" ? "to build" : st}`;
         td.appendChild(c); tr.appendChild(td);
       }
       t.appendChild(tr);
@@ -457,6 +467,13 @@
     const nReused = plan.summary.reused_months || 0;
     $("plan-reuse").hidden = nReused === 0;
     $("plan-reuse").textContent = `${nReused} of ${plan.summary.months} months already classified with this model \u2014 will be reused`;
+    const s = plan.summary, lags = $("plan-lags");
+    lags.hidden = s.lag_composites === undefined;
+    if (!lags.hidden) {
+      const parts = [`${s.lag_to_build} to build`, `${s.lag_cached} cached`];
+      if (s.lag_reused) parts.push(`${s.lag_reused} reused`);
+      lags.textContent = `Seasonal model: each month also needs the composites ${plan.lag_offsets.join(", ")} months earlier \u2014 ${s.lag_composites} lag composites (${parts.join(", ")})`;
+    }
     $("fact-proj").textContent = `EPSG:${plan.projection.epsg} · ${plan.projection.resolution_m} m`;
     $("fact-tiles").textContent = plan.tiles.selected.map((t) => t.tile).join("  ") || "none";
     showWarnings("plan-warnings", plan.warnings);

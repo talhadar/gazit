@@ -62,6 +62,11 @@ def model_config() -> Path:
     return Path(os.environ.get("LANDCOVER_MODEL_CONFIG", REPO_ROOT / "v2" / "configs" / "single.yaml"))
 
 
+def seasonal_config() -> Path:
+    """The config a seasonal model was trained with (needed to predict with it)."""
+    return Path(os.environ.get("LANDCOVER_SEASONAL_CONFIG", REPO_ROOT / "v2" / "configs" / "seasonal.yaml"))
+
+
 def builtup_config() -> Path:
     return Path(os.environ.get("LANDCOVER_BUILTUP_CONFIG", REPO_ROOT / "v2" / "configs" / "builtup.yaml"))
 
@@ -233,7 +238,8 @@ def create_app(services: Services | None = None) -> FastAPI:
             check_every_months(every)
         except AoiError as e:
             raise HTTPException(422, str(e))
-        p = build_plan(aoi, end, every, start=start, name=body.get("name") or None)
+        p = build_plan(aoi, end, every, start=start, name=body.get("name") or None,
+                       lag_offsets=(found or {}).get("lag_offsets") or None)
         return _mark_reused(p, aoi, found)
 
     def _mark_reused(p: dict, aoi, found: dict | None) -> dict:
@@ -265,10 +271,19 @@ def create_app(services: Services | None = None) -> FastAPI:
         if not reused:
             return p
         for c in p["composites"]:
-            if (c["year"], c["month"]) in reused:
+            # a seasonal composite is reused only when every month that needs it (as anchor or lag) is
+            users = [(y, m) for y, m in map(tuple, c.get("needed_by", []))]
+            if "anchor" in c.get("roles", ["anchor"]):
+                users.append((c["year"], c["month"]))
+            if users and all(u in reused for u in users):
                 c["status"] = "reused"
         count = lambda st: sum(c["status"] == st for c in p["composites"])
         summary.update(cached=count("cached"), to_build=count("to_download"), reused_months=len(reused))
+        if "lag_composites" in summary:
+            lag = [c for c in p["composites"] if "lag" in c.get("roles", [])]
+            summary.update(lag_composites=len(lag), lag_cached=sum(c["status"] == "cached" for c in lag),
+                           lag_to_build=sum(c["status"] == "to_download" for c in lag),
+                           lag_reused=sum(c["status"] == "reused" for c in lag))
         line = f"{summary['composites']} composites, {summary['cached']} cached, {summary['to_build']} to build"
         line += f", {len(reused)} of {len(past)} months reused"
         if summary["future"]:
@@ -422,6 +437,8 @@ def create_app(services: Services | None = None) -> FastAPI:
         refine = bool(refinement)
         model = {"id": found["id"], "run": found["run"], "config": str(model_config()),
                  "classes": found["classes"]}
+        if found.get("lag_offsets"):
+            model.update(kind="seasonal", lag_offsets=found["lag_offsets"], config=str(seasonal_config()))
         if refinement:
             model.update(refine_run=refinement["run"], refine_id=refinement["id"],
                          builtup_config=str(builtup_config()))

@@ -240,3 +240,62 @@ def test_a_store_entry_missing_its_rasters_is_a_miss(stored):
     res = classify_month(AOI, TILES, YEAR, MONTH, tmp / "j", "aoi", fake_predictor(calls),
                          composite_for=lambda t, y, m: comp, model_run="m1")
     assert res.reused is False and len(calls) == 2 and store.is_complete(entry, YEAR, MONTH)
+
+
+# ---- seasonal: lag mosaics on the anchor's grid ---------------------------------------------------------------
+
+def lag_predictor(seen):
+    """Seasonal-style predictor: gets the lag mosaics and writes the sidecar a seasonal run writes."""
+    base = fake_predictor([])
+
+    def predict(image, month, out_dir, lags=None):
+        seen.append((image.name, [p.name for p in (lags or [])], [rasterio.open(p).shape for p in (lags or [])]))
+        out = base(image, month, out_dir)
+        out.with_name(out.name.replace("_class.tif", ".json")).write_text(json.dumps(
+            {"model_kind": "seasonal", "lag_months": [p.stem[-6:] for p in (lags or [])]}))
+        return out
+    return predict
+
+
+def test_lag_mosaics_are_built_on_the_anchor_grid_and_passed_to_the_predictor(tmp_path):
+    comp = write_tile(tmp_path)
+    seen, asked = [], []
+
+    def composite_for(t, y, m):
+        asked.append((y, m))
+        return comp
+    res = classify_month(AOI, [GridTile("A", EPSG, box(33, 31, 34, 32))], 2022, 1, tmp_path / "job", "aoi",
+                         lag_predictor(seen), composite_for=composite_for,
+                         lag_months=[(2021, 10), (2021, 7), (2021, 4)])
+    assert seen == [("aoi_202201.tif", ["aoi_202110.tif", "aoi_202107.tif", "aoi_202104.tif"], [(HB, WB)] * 3)]
+    assert sorted(set(asked)) == [(2021, 4), (2021, 7), (2021, 10), (2022, 1)]
+    meta = json.loads(res.class_manifest.read_text())
+    assert meta["model_kind"] == "seasonal" and meta["lag_months"] == ["202110", "202107", "202104"]
+    assert res.stats["lag_months"] == ["202110", "202107", "202104"]
+    assert not (tmp_path / "job" / "work").exists()                    # lag mosaics are intermediates too
+
+
+def test_single_image_predictors_never_see_lags(tmp_path):
+    comp = write_tile(tmp_path)
+    res = classify_month(AOI, [GridTile("A", EPSG, box(33, 31, 34, 32))], YEAR, MONTH, tmp_path / "job", "aoi",
+                         fake_predictor([]), composite_for=lambda t, y, m: comp)
+    assert "lag_months" not in res.stats
+
+
+def test_seasonal_and_single_image_maps_of_one_month_are_stored_and_reused_separately(tmp_path):
+    comp = write_tile(tmp_path)
+    tiles = [GridTile("A", EPSG, box(33, 31, 34, 32))]
+    kw = dict(composite_for=lambda t, y, m: comp)
+    calls = []
+    single = classify_month(AOI, tiles, 2022, 1, tmp_path / "j1", "aoi", fake_predictor(calls), model_run="single_run", **kw)
+    assert not single.reused and len(calls) == 1
+    seen = []
+    seas = classify_month(AOI, tiles, 2022, 1, tmp_path / "j2", "aoi", lag_predictor(seen), model_run="seasonal_run",
+                          lag_months=[(2021, 10), (2021, 7), (2021, 4)], **kw)
+    assert not seas.reused and len(seen) == 1                          # the single-image entry is not a hit
+    assert json.loads(seas.class_manifest.read_text())["model_kind"] == "seasonal"
+    again = classify_month(AOI, tiles, 2022, 1, tmp_path / "j3", "aoi", lag_predictor([]), model_run="seasonal_run",
+                           lag_months=[(2021, 10), (2021, 7), (2021, 4)], **kw)
+    assert again.reused and json.loads(again.class_manifest.read_text())["model_kind"] == "seasonal"
+    back = classify_month(AOI, tiles, 2022, 1, tmp_path / "j4", "aoi", fake_predictor(calls), model_run="single_run", **kw)
+    assert back.reused and back.class_manifest is None and len(calls) == 1

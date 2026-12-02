@@ -5,6 +5,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -120,6 +121,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--refine-run", metavar="RUN",
                     help="stage-2 run (id or URI): also split human_made into building / other_human_made (experimental)")
     sp.add_argument("--builtup-config", type=Path, help="stage-2 config used with --refine-run")
+    sp.add_argument("--lag-months", nargs="+", metavar="YYYYMM",
+                    help="seasonal runs, with --classify: the lag composites' months in the run's lag-offset order "
+                         "(M-3, M-6, M-9, or their +-1 month fallbacks); the area must be a single month")
     sp.add_argument("--no-reuse", action="store_true",
                     help="with --classify: ignore the class map store, always classify, and overwrite the store entry")
     sp.add_argument("--no-publish", action="store_true",
@@ -196,6 +200,18 @@ def _mosaic_months(args: argparse.Namespace, cfg: Config | None, aoi, plan: dict
         from .classify_month import v2_predictor
         predictor = v2_predictor(args.model_run, args.model_config, refine_run=args.refine_run,
                                  builtup_config=args.builtup_config)
+    lags = None
+    if args.lag_months:
+        if not args.classify:
+            print("error: --lag-months only applies with --classify", file=sys.stderr)
+            return 2
+        if sum(not m["future"] for m in plan["months"]) != 1:
+            print("error: --lag-months needs the area to be one month (--from and --to the same month)", file=sys.stderr)
+            return 2
+        if not all(re.fullmatch(r"\d{4}(0[1-9]|1[0-2])", x) for x in args.lag_months):
+            print("error: --lag-months values must be YYYYMM", file=sys.stderr)
+            return 2
+        lags = [(int(x[:4]), int(x[4:])) for x in args.lag_months]
     failed = 0
     for m in plan["months"]:
         if m["future"]:
@@ -206,7 +222,7 @@ def _mosaic_months(args: argparse.Namespace, cfg: Config | None, aoi, plan: dict
                 from .classify_month import classify_month
                 res = classify_month(aoi.geometry, tiles, m["year"], m["month"], out_dir, name, predictor,
                                      model_run=args.model_run, refine_run=args.refine_run,
-                                     reuse=not args.no_reuse, publish=not args.no_publish)
+                                     reuse=not args.no_reuse, publish=not args.no_publish, lag_months=lags)
                 print(res.quality)
                 print(res.class_map)
                 continue

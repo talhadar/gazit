@@ -1,6 +1,6 @@
 """Trained-model discovery from run manifests.
 
-Stage-1 runs (``kind: single_image``) are the models a job can use. A stage-2 run (``kind: builtup_stage2``)
+Stage-1 runs (``kind: single_image``, or ``seasonal`` once it passed acceptance) are the models a job can use. A stage-2 run (``kind: builtup_stage2``)
 is offered as the optional building refinement only when its manifest names the chosen stage-1 run as parent.
 Class lists and refined output codes come from the manifests, never from code.
 """
@@ -33,9 +33,19 @@ def _metrics(folder: Ref) -> dict:
     return {"accuracy": cv.get("mean_accuracy"), "macro_f1": cv.get("mean_macro_f1")}
 
 
+def _accepted(folder: Ref) -> bool:
+    """A seasonal run is offered only after it passed the acceptance checks recorded in its ``comparison.json``."""
+    comparison = _read_json(folder / "comparison.json") or {}
+    return (comparison.get("acceptance") or {}).get("pass") is True
+
+
 def _entry(folder: Ref, manifest: dict) -> dict:
-    """``run`` is the run id: portable across machines and storage backends."""
+    """``run`` is the run id: portable across machines and storage backends. ``lag_offsets`` is set for a seasonal
+    model (a job then also needs the composites that many months earlier), ``None`` for a single-image one."""
+    seasonal = manifest.get("kind") == "seasonal"
     return {"id": folder.name, "run": folder.name, "created": _created(manifest, folder),
+            "kind": "seasonal" if seasonal else "single_image",
+            "lag_offsets": [int(k) for k in manifest.get("lag_offsets") or []] if seasonal else None,
             "year": manifest.get("year"), "classes": manifest.get("classes") or {},
             **_metrics(folder)}
 
@@ -49,7 +59,7 @@ def list_models() -> list[dict]:
         if not m or m.get("manifest_version") != MANIFEST_VERSION:
             continue
         kind = m.get("kind")
-        if kind == "single_image":
+        if kind == "single_image" or (kind == "seasonal" and m.get("lag_offsets") and _accepted(folder)):
             stage1.append(_entry(folder, m))
         elif kind == "builtup_stage2":
             e = _entry(folder, m)
