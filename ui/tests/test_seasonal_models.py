@@ -108,3 +108,31 @@ def test_seasonal_and_single_image_maps_of_the_same_month_do_not_count_for_each_
     assert plan(api)["summary"]["reused_months"] == 0                 # the seasonal model has none of its own
     seed(2020, 3, run="v2_seasonal", refine=None)
     assert plan(api)["summary"]["reused_months"] == 1
+
+
+def test_a_single_image_model_stays_selectable_next_to_a_seasonal_one(api, seasonal):
+    p = plan(api, model="v2_new")
+    assert "lag_months" not in p
+    assert plan(api, model="v2_seasonal")["lag_offsets"] == [3, 6, 9]
+    r = api.post("/api/jobs", json=body(profile="work", model="v2_new"))
+    assert r.status_code == 200, r.text
+    wait_idle(api)
+    job = api.svc.store.load(r.json()["id"])
+    assert job["model"]["id"] == "v2_new" and "lag_offsets" not in job["model"]
+    mosaic = next(" ".join(map(str, c)) for c in api.steps.calls if c[3] == "mosaic")
+    assert "--lag-months" not in mosaic
+
+
+def test_a_seasonal_model_gets_the_same_legend_and_colours_as_a_single_image_one(tmp_path):
+    import numpy as np
+    from landcover.predict import COLORMAP, _write_cog
+    from landcover_ui import render
+
+    cm = tmp_path / "x_class.tif"
+    profile = dict(driver="GTiff", dtype="uint8", height=4, width=4, count=1, nodata=255)
+    _write_cog(cm, np.array([[0, 1, 2, 3]] * 4, dtype="uint8"), profile, COLORMAP)
+    classes = {"0": "water", "1": "agricultural", "2": "human_made", "3": "other"}
+    single = render.legend({"classes": classes}, cm)
+    seasonal = render.legend({"classes": classes, "kind": "seasonal", "lag_offsets": [3, 6, 9]}, cm)
+    assert seasonal == single and seasonal
+    assert all(r["color"] == list(COLORMAP[r["code"]][:3]) for r in seasonal)

@@ -377,7 +377,8 @@
 
   async function fetchPlan() {
     const seq = ++state.planSeq;
-    const body = { aoi: state.aoi, end: endValue(), every_months: everyMonths(), name: $("in-name").value.trim() || null };
+    const body = { aoi: state.aoi, end: endValue(), every_months: everyMonths(), name: $("in-name").value.trim() || null,
+      model: chosenModel ? chosenModel.id : null };
     let plan;
     try {
       plan = await postJSON("/api/plan", body);
@@ -497,7 +498,7 @@
     if (!p || $("plan-block").classList.contains("stale")) return "";
     if (p.summary.composites === 0) return "Nothing to build: every month is in the future.";
     if (p.needs_confirmation && !$("in-confirm").checked) return "Confirm the large plan first.";
-    if (!latestModel) return "No trained model found in the runs folder.";
+    if (!chosenModel) return "No trained model found in the runs folder.";
     if (p.summary.to_build > 0 && state.cred && state.cred.state === "bad") return "Fix the credentials first.";
     if (p.summary.to_build > 0 && state.cred && state.cred.state === "busy") return "Checking credentials…";
     return null;   // null = allowed
@@ -514,7 +515,7 @@
     try {
       const job = await postJSON("/api/jobs", {
         aoi: state.aoi, end: endValue(), every_months: everyMonths(),
-        name: $("in-name").value.trim() || null,
+        name: $("in-name").value.trim() || null, model: chosenModel ? chosenModel.id : null,
         profile: $("in-profile").value || null, confirmed: $("in-confirm").checked,
       });
       toast(`Queued ${job.name}${job.queue_position ? ` · position ${job.queue_position}` : ""}`);
@@ -542,13 +543,23 @@
 
   // ------------------------------------------------------------------ model + credentials
   const fmtPct = (v) => (v == null ? "n/a" : `${(v * 100).toFixed(1)}%`);
-  let latestModel = null;       // what the server will pin for a new job; the form only displays it
+  let models = [];              // every model the server offers, newest first
+  let chosenModel = null;       // the one picked in the selector (the newest until the user picks another)
+  const kindLabel = (m) => (m.kind === "seasonal" ? `seasonal \u00b7 anchor + ${m.lag_offsets.map((k) => `M\u2212${k}`).join(", ")}` : "single image");
 
   function renderModelInfo() {
-    const m = latestModel;
-    const line = $("model-line");
-    line.classList.toggle("none", !m);
+    const m = chosenModel;
+    const sel = $("in-model");
+    sel.replaceChildren(...models.map((x) => {
+      const o = el("option", "", `${x.id} \u2014 ${x.kind === "seasonal" ? "seasonal" : "single image"}`);
+      o.value = x.id;
+      return o;
+    }));
+    $("model-pick").hidden = models.length < 2;
+    if (m) sel.value = m.id;
+    $("model-line").classList.toggle("none", !m);
     $("model-id").textContent = m ? m.id : "No trained model found";
+    $("model-kind").textContent = m ? kindLabel(m) : "";
     $("model-info").textContent = m ? `accuracy ${fmtPct(m.accuracy)}` : "";
     const r = m && m.refinement;
     $("refine-info").textContent = !m ? "" : r ? `refined with ${r.id} (experimental)` : "no refinement available";
@@ -557,13 +568,19 @@
   async function loadModels() {
     let failed = false;
     try {
-      const r = await fetch("/api/models/latest");
+      const r = await fetch("/api/models");
       if (!r.ok) throw new Error(r.status);
-      latestModel = (await r.json()).model || null;
-    } catch (_) { latestModel = null; failed = true; }
+      models = (await r.json()).models || [];
+    } catch (_) { models = []; failed = true; }
+    chosenModel = models.find((x) => chosenModel && x.id === chosenModel.id) || models[0] || null;
     renderModelInfo(); updateStart();
     if (failed) $("model-id").textContent = "Could not load the model";
+    else schedulePlan();      // the plan depends on the model (a seasonal one adds lag composites)
   }
+  $("in-model").addEventListener("change", (e) => {
+    chosenModel = models.find((x) => x.id === e.target.value) || chosenModel;
+    renderModelInfo(); schedulePlan();
+  });
 
   function setCred(stateName, text) {
     state.cred = { state: stateName };

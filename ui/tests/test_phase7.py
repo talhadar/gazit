@@ -166,7 +166,7 @@ def _mosaic_argv(api):
 
 
 def test_job_pins_newest_model_and_refines_with_its_child_run(api):
-    r = api.post("/api/jobs", json=body(profile="work", model="v2_old", refine=False))
+    r = api.post("/api/jobs", json=body(profile="work", refine=False))
     assert r.status_code == 200, r.text
     wait_idle(api)
     argv = _mosaic_argv(api)
@@ -177,11 +177,20 @@ def test_job_pins_newest_model_and_refines_with_its_child_run(api):
     assert any("--profile" in a and "work" in a for a in map(lambda c: " ".join(map(str, c)), api.steps.calls))
 
 
-def test_submitted_model_and_refine_are_ignored(api):
-    for kw in ({}, {"refine": True}, {"refine": False}, {"model": "ghost"}, {"model": None}):
+def test_submitted_refine_is_ignored_and_a_missing_model_means_the_newest(api):
+    for kw in ({}, {"refine": True}, {"refine": False}, {"model": None}):
         r = api.post("/api/jobs", json=body(profile="work", **kw))
         assert r.status_code == 200, (kw, r.text)
         assert api.svc.store.load(r.json()["id"])["model"]["id"] == "v2_new"
+
+
+def test_an_unknown_model_is_422_and_an_offered_older_one_can_be_picked(api):
+    for bad in ("ghost", "/etc", 5):
+        assert api.post("/api/jobs", json=body(profile="work", model=bad)).status_code == 422
+        assert api.post("/api/plan", json=body(model=bad)).status_code == 422
+    r = api.post("/api/jobs", json=body(profile="work", model="v2_old"))
+    assert r.status_code == 200, r.text
+    assert api.svc.store.load(r.json()["id"])["model"]["id"] == "v2_old"
 
 
 def test_newest_model_without_refinement_runs_unrefined_even_if_older_has_one(api, runs):

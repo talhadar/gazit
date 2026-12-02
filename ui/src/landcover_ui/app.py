@@ -291,6 +291,17 @@ def create_app(services: Services | None = None) -> FastAPI:
         p["summary_text"] = line
         return p
 
+    def _chosen_model(body: dict) -> dict | None:
+        """The stage-1 model the body picks by run id (``model``); the newest when it names none. Only offered models
+        can be picked, so a client can never point a job at an arbitrary run or path."""
+        want = body.get("model")
+        if want is None:
+            return latest_model()
+        found = next((m for m in list_models() if isinstance(want, str) and m["id"] == want), None)
+        if found is None:
+            raise HTTPException(422, f"unknown model {want!r}: pick one the model list offers")
+        return found
+
     @app.post("/api/plan")
     async def plan(request: Request):
         """Tile-by-month plan for a normalised area and a date range."""
@@ -298,7 +309,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         if "aoi" not in body:
             raise HTTPException(422, "missing 'aoi'")
         aoi = parse_aoi(body["aoi"])
-        p = _plan_for(aoi, body, latest_model())
+        p = _plan_for(aoi, body, _chosen_model(body))
         p["needs_confirmation"] = p["summary"]["to_build"] > CONFIRM_ABOVE
         p["confirm_above"] = CONFIRM_ABOVE
         return p
@@ -429,8 +440,9 @@ def create_app(services: Services | None = None) -> FastAPI:
         body = _json_body(await request.json())
         if "aoi" not in body:
             raise HTTPException(422, "missing 'aoi'")
-        # The server picks the model and pins it in the job record; any "model" / "refine" in the body is ignored.
-        found = latest_model()
+        # The server resolves the chosen model (default: newest) and pins it in the job record; "refine" in the
+        # body is ignored: a model's refinement is its own newest stage-2 child.
+        found = _chosen_model(body)
         if not found:
             raise HTTPException(422, "No trained model found")
         refinement = found["refinement"]

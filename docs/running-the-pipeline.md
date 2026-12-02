@@ -241,9 +241,12 @@ runner decides again when it runs.
 
 A seasonal stage-1 run (`kind: seasonal`) classifies month M from M and the composites 3, 6 and 9 months earlier
 (its `lag_offsets`). The UI offers a seasonal run as a model only after it passed acceptance (`acceptance.pass` in its
-`comparison.json`); otherwise jobs keep using the newest single-image run. For a seasonal model:
+`comparison.json`); otherwise jobs keep using the newest single-image run. The form lists every offered model with its kind (single
+image / seasonal with its lags) and defaults to the newest; the choice is sent as `model` (a run id; an unknown id is
+422) to `/api/plan` and `/api/jobs`, and the model's own newest stage-2 child is its refinement. Seasonal maps use the
+same colour map and legend as single-image ones. For a seasonal model:
 
-- **Plan** (`/api/plan` when the newest model is seasonal): every past month also lists its lag composites. Each
+- **Plan** (`/api/plan` when the chosen model is seasonal): every past month also lists its lag composites. Each
   tile-month appears once however many months need it (`roles`: `anchor` / `lag`, `needed_by`); `lag_months` are the
   months that are lags only. The preview shows them as slim cells and counts lag composites cached / to build / reused.
 - **Fetch order**: a lag is reused when cached, else built. A month with no scenes falls back to M-k-1, then M-k+1; if
