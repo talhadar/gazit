@@ -430,6 +430,9 @@ def test_holdout_scores_every_month_per_tile_and_refuses_training_tiles(run, dat
     assert md.exists() and (ref / "evaluation" / "holdout_seasonal.json").exists()
     with pytest.raises(ValueError, match="never trained"):
         score_holdout([TILES[0]], YEAR, cfg, ref)
+    subset = score_holdout([hold], YEAR, cfg, ref, months=[1, 7])
+    assert list(subset["tiles"][hold]["months"]) == ["1", "7"]
+    assert subset["tiles"][hold]["months"]["7"]["macro_f1"] == months["7"]["macro_f1"]  # lags still come from the full year
 
 
 # ---- stage 2 (refined maps) on a seasonal parent ---------------------------------------------------------------

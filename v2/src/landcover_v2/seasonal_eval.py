@@ -61,9 +61,11 @@ def agri_class(cfg: Config) -> int:
     raise ValueError("config has no `agricultural` class")
 
 
-def score_holdout(tiles: list[str], year: int, cfg: Config, run: "Ref | str | Path", workers: int | None = 1) -> dict:
+def score_holdout(tiles: list[str], year: int, cfg: Config, run: "Ref | str | Path", workers: int | None = 1,
+                  months: "list[int] | None" = None) -> dict:
     """Predict every holdout tile with each of the 12 months of ``year`` as anchor (lags wrap within the year) and
-    score it against the tile's label map. Evaluation only; nothing here touches training."""
+    score it against the tile's label map. ``months`` limits the anchors scored (default all 12; lags still
+    come from the full year). Evaluation only; nothing here touches training."""
     from .seasonal_predict import predict_seasonal
     run = resolve_run(run)
     manifest = read_manifest(run)
@@ -83,6 +85,8 @@ def score_holdout(tiles: list[str], year: int, cfg: Config, run: "Ref | str | Pa
         per_month: dict = {}
         with tempfile.TemporaryDirectory() as tmp:
             for m, ref in refs.items():
+                if months and m not in months:
+                    continue
                 lag_refs = [refs[seasonal.lag_month(m, k)] for k in offsets]
                 with read_all([ref, *lag_refs]) as (anchor, *lags):
                     out = predict_seasonal(anchor, lags, cfg, run, manifest, month=m, out_dir=Path(tmp),

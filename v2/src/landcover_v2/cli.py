@@ -37,6 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--year", "-y", type=int, help="composite year (default: from config)")
             sp.add_argument("--tiles", "-t", nargs="+", type=_tile, metavar="TILE", help="default: holdout tiles from config")
             sp.add_argument("--workers", type=int, default=1)
+            sp.add_argument("--months", nargs="+", type=int, choices=range(1, 13), metavar="M",
+                            help="only score these anchor months (default: all 12)")
         if name == "predict":
             sp.add_argument("--run", required=True, metavar="RUN", help="trained v2 run: a run id or full URI")
             sp.add_argument("--image", "-i", nargs="+", type=Path, required=True,
@@ -144,7 +146,8 @@ def main(argv: list[str] | None = None) -> int:
         from .seasonal_eval import agri_class, score_holdout, write_holdout_report
         year = args.year or cfg.year
         try:
-            res = score_holdout(args.tiles or cfg.tiles.holdout, year, cfg, args.run, workers=args.workers)
+            res = score_holdout(args.tiles or cfg.tiles.holdout, year, cfg, args.run, workers=args.workers,
+                                 months=args.months)
         except (FileNotFoundError, ValueError) as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
