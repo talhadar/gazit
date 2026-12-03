@@ -48,3 +48,24 @@ def water_share_path(tile: str, year: int, month: int) -> Ref:
     """float32 share of valid observations SCL classes as water (NaN: no valid observation), 10 m, next to the
     composite ``<tile>/<tile>_YYYYMM.tif`` whose band layout it leaves untouched. Carries ``inputs_hash``."""
     return artifact("composites", f"{tile}/{tile}_{year}{month:02d}_water_share.tif")
+
+
+def other_check_path(tile: str, year: int) -> Ref:
+    """uint8, 2 bands (worldcover_check, esri_check): 1 where that 2021 map says cropland or built-up (removed from ``other``)."""
+    return labels_dir(tile) / f"{tile}_{year}_other_check.tif"
+
+
+def report_dir() -> Ref:
+    return artifact("labels", "v3/report")
+
+
+def report_json_path() -> Ref:
+    return report_dir() / "coverage.json"
+
+
+def report_md_path() -> Ref:
+    return report_dir() / "coverage.md"
+
+
+def report_preview_path(tile: str, year: int, month: int, col: int, row: int, size: int) -> Ref:
+    return report_dir() / "previews" / f"{tile}_{year}{month:02d}_c{col}_r{row}_s{size}.png"

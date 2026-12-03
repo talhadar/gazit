@@ -34,3 +34,15 @@ def feat(osm_id: str, x=34.1, y=31.1):
 
 def collection(*feats):
     return {"type": "FeatureCollection", "features": list(feats)}
+
+
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def no_check_downloads(monkeypatch):
+    """WorldCover / Esri are never downloaded in tests: by default both maps are empty (no pixel is vetoed)."""
+    import landcover_v3.labels as labels
+    monkeypatch.setattr(labels, "read_check_codes",
+                        lambda tile, grid, cfg: {"worldcover": np.zeros(grid.shape, np.uint8), "esri": np.zeros(grid.shape, np.uint8)})

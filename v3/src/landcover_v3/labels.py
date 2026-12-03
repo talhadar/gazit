@@ -1,4 +1,4 @@
-"""Label rasters from OSM (+ monthly SCL for water): water, agricultural, building and other_human_made (``other`` comes later).
+"""Label rasters from OSM (+ monthly SCL for water): water, agricultural, building, other_human_made and other.
 
 Static per tile (OSM only, fingerprinted): ``building_fraction``, ``other_human_made_fraction``, ``agricultural_fraction`` and
 ``osm_water_fraction`` (inland water polygons plus sea = outside the land polygons). Per tile-month the label
@@ -13,8 +13,12 @@ Covered shares (on a ``supersample`` x ``supersample`` sub-pixel grid, overlaps 
 needing its share (agricultural: the farmland share left after the other two) >= its threshold, so roads and buildings
 inside farmland keep their own class. A pixel with some built cover but none qualifying is *mixed*: ``nodata`` in the
 training band, and in the scoring band whichever of building / other_human_made / agricultural / uncovered holds most of it
-(``nodata`` where uncovered wins, until the remaining classes exist). The label raster carries the
+(where uncovered wins: ``other``, unless the check below removes it). The label raster carries the
 fingerprint (month fingerprint: static one + that month's sidecar) and is written last.
+
+``other`` (code 4): dry pixels with no OSM cover at all (no building, infrastructure or farmland share), where neither
+WorldCover 2021 nor Esri 2021 says cropland or built-up (``checks.py``; the codes are ``labels.other_check``). The two maps
+only remove pixels from ``other``: they never create code 0-3, and a pixel they remove stays ``nodata`` (not trained on).
 """
 from __future__ import annotations
 
@@ -22,17 +26,19 @@ import hashlib
 import logging
 
 import numpy as np
+import rasterio
 import shapely
 from rasterio.features import rasterize
 from rasterio.transform import Affine
 from rasterio.warp import transform_bounds
 from shapely import STRtree
 
+from .checks import check_masks, read_check_codes
 from .config import Config
 from .land import land_polygons, sea_geoms
 from .osm import fetch_agricultural, fetch_buildings, fetch_other_human_made, fetch_water
-from .paths import (agricultural_fraction_path, building_fraction_path, label_path, osm_water_fraction_path, other_human_made_fraction_path,
-                    water_share_path)
+from .paths import (agricultural_fraction_path, building_fraction_path, label_path, osm_water_fraction_path, other_check_path,
+                    other_human_made_fraction_path, water_share_path)
 from .raster import Grid, project, stored_hash, tile_grid, write_cog
 
 log = logging.getLogger("landcover_v3.labels")
@@ -109,8 +115,9 @@ def agricultural_geoms(feats: list[dict], cfg: Config, crs) -> list:
 
 
 def compose_labels(building_frac: np.ndarray, ohm_frac: np.ndarray, agri_frac: np.ndarray,
-                   cfg: Config) -> tuple[np.ndarray, np.ndarray]:
-    """(train, score) uint8 label bands from the three cover shares; see the module docstring."""
+                   cfg: Config, vetoed: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """(train, score) uint8 label bands from the three cover shares; see the module docstring.
+    ``vetoed``: bool, True where WorldCover or Esri says cropland / built-up (no ``other`` there); None: nowhere."""
     c, nd = cfg.classes.codes, cfg.classes.nodata
     b = building_frac
     o = np.minimum(ohm_frac, 1 - b)  # infrastructure under a building counts once, for the building
@@ -123,13 +130,17 @@ def compose_labels(building_frac: np.ndarray, ohm_frac: np.ndarray, agri_frac: n
     train[is_o] = c["other_human_made"]
     train[is_a] = c["agricultural"]
     rest = np.clip(1 - b - o - a, 0, 1)
-    mixed = ~is_b & ~is_o & ~is_a & ((b > 0) | (o > 0))
+    veto = np.zeros(b.shape, bool) if vetoed is None else vetoed
+    bare = (b <= 0) & (o <= 0) & (agri_frac <= 0)   # no OSM positive tag touches the pixel
+    train[bare & ~veto] = c["other"]
+    mixed = ~is_b & ~is_o & ~is_a & ~bare
     top = np.maximum(np.maximum(b, o), a)
     score = train.copy()
     win = mixed & (top > rest)
     score[win & (b == top)] = c["building"]
     score[win & (b < top) & (o == top)] = c["other_human_made"]
     score[win & (b < top) & (o < top)] = c["agricultural"]
+    score[mixed & ~win & ~veto] = c["other"]     # the uncovered part holds most of the pixel
     return train, score
 
 
@@ -146,9 +157,10 @@ def water_masks(osm_water_frac: np.ndarray, scl_share: np.ndarray, cfg: Config) 
 
 
 def compose_month(building_frac: np.ndarray, ohm_frac: np.ndarray, agri_frac: np.ndarray, osm_water_frac: np.ndarray,
-                  scl_share: np.ndarray, cfg: Config) -> tuple[np.ndarray, np.ndarray]:
-    """(train, score) bands of one tile-month. Overlap order: water, building, other_human_made, then agricultural."""
-    train, score = compose_labels(building_frac, ohm_frac, agri_frac, cfg)
+                  scl_share: np.ndarray, cfg: Config, vetoed: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """(train, score) bands of one tile-month. Overlap order: water, building, other_human_made, then agricultural;
+    ``other`` is what no OSM tag covers and the WorldCover / Esri check (``vetoed``) leaves."""
+    train, score = compose_labels(building_frac, ohm_frac, agri_frac, cfg, vetoed)
     is_water, is_dry = water_masks(osm_water_frac, scl_share, cfg)
     undecided = ~(is_water | is_dry)
     for band in (train, score):
@@ -178,13 +190,14 @@ def _read(ref, grid: Grid | None = None) -> np.ndarray:
         return ds.read(1)
 
 
-def build_fractions(tile: str, cfg: Config, grid: Grid, force: bool = False, session=None) -> bool:
-    """Write the four OSM fraction rasters unless they are current. True when (re)built.
+def build_fractions(tile: str, cfg: Config, grid: Grid, force: bool = False, session=None, check_reader=None) -> bool:
+    """Write the four OSM fraction rasters and the WorldCover/Esri check raster unless they are current. True when (re)built.
     Raises OsmError / FileNotFoundError (land mask) before writing anything."""
     year = cfg.year
     bld_p, ohm_p, wat_p, agr_p = (building_fraction_path(tile, year), other_human_made_fraction_path(tile, year),
                                   osm_water_fraction_path(tile, year), agricultural_fraction_path(tile, year))
-    paths = (bld_p, ohm_p, wat_p, agr_p)
+    chk_p = other_check_path(tile, year)
+    paths = (bld_p, ohm_p, wat_p, agr_p, chk_p)
     fp = static_fingerprint(cfg)
     if not force and all(p.exists() for p in paths) and all(stored_hash(p) == fp for p in paths):
         log.info("%s: OSM fractions exist (fingerprint %s), skipping", tile, fp)
@@ -195,6 +208,10 @@ def build_fractions(tile: str, cfg: Config, grid: Grid, force: bool = False, ses
     inland = fetch_water(cfg, tile, bbox, session=session)
     farm = fetch_agricultural(cfg, tile, bbox, session=session)
     land = land_polygons(bbox)
+    codes = (check_reader or read_check_codes)(tile, grid, cfg)
+    for name, arr in codes.items():
+        if not arr.any():
+            log.warning("%s: %s has no data over the tile; it removes nothing from 'other'", tile, name)
     geoms = [shapely.geometry.shape(f["geometry"]) for f in feats if f.get("geometry")]
     b_frac = footprint_fraction(project(geoms, "EPSG:4326", grid.crs), grid, cfg.labels.supersample)
     o_geoms = other_human_made_geoms(osm, cfg, grid.crs)
@@ -206,6 +223,8 @@ def build_fractions(tile: str, cfg: Config, grid: Grid, force: bool = False, ses
     sea = sea_geoms(land, grid)
     w_frac = footprint_fraction(project(lakes, "EPSG:4326", grid.crs) + sea, grid, cfg.labels.supersample)
     tags = {"inputs_hash": fp, "osm_snapshot": cfg.osm.snapshot}
+    chk = check_masks(codes, cfg)
+    write_cog(chk_p, chk, grid, ["worldcover_check", "esri_check"], tags=tags)
     write_cog(wat_p, w_frac, grid, ["osm_water_fraction"], dtype="float32", tags=tags)
     write_cog(agr_p, a_frac, grid, ["agricultural_fraction"], dtype="float32", tags=tags)
     write_cog(ohm_p, o_frac, grid, ["other_human_made_fraction"], dtype="float32", tags=tags)
@@ -217,7 +236,7 @@ def build_fractions(tile: str, cfg: Config, grid: Grid, force: bool = False, ses
 
 
 def build_labels(tile: str, cfg: Config, months: list[int] | None = None, grid: Grid | None = None,
-                 force: bool = False, session=None) -> dict[int, str]:
+                 force: bool = False, session=None, check_reader=None) -> dict[int, str]:
     """Write the fraction rasters, then one label raster per tile-month; returns {month: status}.
 
     Status: "built", "skipped" (fingerprint of the OSM inputs and the month's SCL sidecar unchanged) or "no_sidecar"
@@ -225,7 +244,7 @@ def build_labels(tile: str, cfg: Config, months: list[int] | None = None, grid: 
     """
     year = cfg.year
     grid = grid or tile_grid(tile, year)
-    rebuilt = build_fractions(tile, cfg, grid, force, session)
+    rebuilt = build_fractions(tile, cfg, grid, force, session, check_reader)
     fp = static_fingerprint(cfg)
     fracs = None
     status: dict[int, str] = {}
@@ -243,14 +262,17 @@ def build_labels(tile: str, cfg: Config, months: list[int] | None = None, grid: 
         if fracs is None:
             fracs = (_read(building_fraction_path(tile, year)), _read(other_human_made_fraction_path(tile, year)),
                      _read(agricultural_fraction_path(tile, year)), _read(osm_water_fraction_path(tile, year)))
+            with other_check_path(tile, year).read() as p, rasterio.open(p) as ds:
+                veto = ds.read().any(axis=0)
         scl = _read(sc, grid)
-        train, score = compose_month(*fracs, scl, cfg)
+        train, score = compose_month(*fracs, scl, cfg, veto)
         write_cog(out, np.stack([train, score]), grid, ["label", "label_score"], nodata=cfg.classes.nodata,
                   tags={"inputs_hash": mfp, "osm_snapshot": cfg.osm.snapshot,
                         "classes": ",".join(f"{k}={v}" for k, v in cfg.classes.codes.items())})
         c = cfg.classes.codes
-        log.info("%s %d-%02d: water %.2f%%, agricultural %.2f%%, building %.2f%%, other_human_made %.2f%%, not trained on %.2f%% of pixels",
-                 tile, year, m, *(100 * float((train == c[k]).mean()) for k in ("water", "agricultural", "building", "other_human_made")),
+        log.info("%s %d-%02d: water %.2f%%, agricultural %.2f%%, building %.2f%%, other_human_made %.2f%%, other %.2f%%, "
+                 "not trained on %.2f%% of pixels",
+                 tile, year, m, *(100 * float((train == c[k]).mean()) for k in ("water", "agricultural", "building", "other_human_made", "other")),
                  100 * float((train == cfg.classes.nodata).mean()))
         status[m] = "built"
     return status

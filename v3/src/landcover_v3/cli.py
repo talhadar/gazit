@@ -1,4 +1,4 @@
-"""landcover_v3 labels | water   (OSM + SCL label rasters per tile-month; SCL water-share sidecars)."""
+"""landcover_v3 labels | water | report   (OSM + SCL label rasters per tile-month; SCL water-share sidecars; coverage report)."""
 from __future__ import annotations
 
 import argparse
@@ -27,13 +27,19 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
     sp = sub.add_parser("labels", help="Build OSM label rasters for tiles (and an optional preview PNG)")
     sp.add_argument("--config", "-c", type=Path, required=True)
-    sp.add_argument("--tiles", "-t", nargs="+", type=_tile, metavar="TILE", help="default: training tiles")
+    sp.add_argument("--tiles", "-t", nargs="+", type=_tile, metavar="TILE", help="default: all training and holdout tiles")
     sp.add_argument("--months", "-m", nargs="+", type=int, metavar="M", help="default: all 12 (each needs its SCL sidecar)")
     sp.add_argument("--force", action="store_true", help="rebuild even when the fingerprint matches")
     sp.add_argument("--preview", type=Path, metavar="PNG", help="write an imagery + labels picture (first tile)")
     sp.add_argument("--preview-month", type=int, default=6)
     sp.add_argument("--window", nargs=4, type=int, metavar=("COL", "ROW", "W", "H"), help="preview window")
     sp.add_argument("--verbose", "-v", action="store_true")
+    rp = sub.add_parser("report", help="Label coverage report (JSON + Markdown) and preview PNGs for built label rasters")
+    rp.add_argument("--config", "-c", type=Path, required=True)
+    rp.add_argument("--tiles", "-t", nargs="+", type=_tile, metavar="TILE", help="default: all training and holdout tiles")
+    rp.add_argument("--months", "-m", nargs="+", type=int, metavar="M", help="default: every month that has labels")
+    rp.add_argument("--no-previews", action="store_true", help="skip the preview PNGs")
+    rp.add_argument("--verbose", "-v", action="store_true")
     wp = sub.add_parser("water", help="Compute SCL water-share sidecars next to the composites (backfill by default)")
     wp.add_argument("--config", "-c", type=Path, required=True)
     wp.add_argument("--tiles", "-t", nargs="+", type=_tile, metavar="TILE", help="restrict the backfill to these tiles")
@@ -59,6 +65,21 @@ def run_water(args) -> int:
     return 1 if summary.failed else 0
 
 
+def run_report(args) -> int:
+    from .paths import report_json_path, report_md_path
+    from .report import build_report
+
+    cfg = load_config(args.config)
+    tiles = args.tiles or [*cfg.tiles.train, *cfg.tiles.holdout]
+    try:
+        rep = build_report(tiles, cfg, args.months, previews=not args.no_previews)
+    except FileNotFoundError as e:
+        log.error("report failed: %s (run the `labels` command first)", e)
+        return 1
+    log.info("report written to %s and %s (%d previews)", report_json_path(), report_md_path(), len(rep["previews"]))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(args.verbose)
@@ -66,11 +87,13 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["LANDCOVER_STORAGE"] = str(args.storage)
     if args.command == "water":
         return run_water(args)
+    if args.command == "report":
+        return run_report(args)
     from .labels import build_labels
     from .osm import OsmError
 
     cfg = load_config(args.config)
-    tiles = args.tiles or cfg.tiles.train
+    tiles = args.tiles or [*cfg.tiles.train, *cfg.tiles.holdout]
     failed = []
     for t in tiles:
         try:

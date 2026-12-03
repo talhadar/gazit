@@ -43,7 +43,7 @@ def frac(*v):
 def test_building_threshold_and_ohm_threshold():
     cfg = make_cfg()
     train, _ = compose_labels(frac(0, 0.49, 0.5, 1.0, 0, 0, 0), frac(0, 0, 0, 0, 0.49, 0.5, 1.0), frac(*[0] * 7), cfg)
-    assert train.tolist() == [[255, 255, 2, 2, 255, 3, 3]]
+    assert train.tolist() == [[4, 255, 2, 2, 255, 3, 3]]   # (nothing at all is other)
 
 
 def test_infrastructure_share_excludes_the_part_under_a_building():
@@ -61,11 +61,11 @@ def test_building_wins_over_other_human_made():
 
 def test_mixed_pixels_not_trained_but_scored_by_majority():
     # b / o shares: building 0.4 + road 0.3 -> building holds most; building 0.1 + road 0.48 -> road;
-    # 0.2 building only -> uncovered holds most (nothing to score yet); 0.45 + 0.45 tie -> building
+    # 0.2 building only -> uncovered holds most: scored other; 0.45 + 0.45 tie -> building; nothing at all -> other
     b, o = frac(0.4, 0.1, 0.2, 0.45, 0.0), frac(0.3, 0.48, 0.0, 0.45, 0.0)
     train, score = compose_labels(b, o, np.zeros_like(b), make_cfg())
-    assert train.tolist() == [[255] * 5]
-    assert score.tolist() == [[2, 3, 255, 2, 255]]
+    assert train.tolist() == [[255, 255, 255, 255, 4]]
+    assert score.tolist() == [[2, 3, 4, 2, 4]]
 
 
 def test_buffer_lines_width():
@@ -224,8 +224,8 @@ def test_build_labels_writes_rasters_and_rebuilds_on_fingerprint_change():
     assert (lab == 3).sum() == 25 and lab[14:17, 14:17].min() == 3
     # the field (pixels 2..19) is agricultural everywhere the building, infrastructure, road and sick lake leave room;
     # the meadow at rows 17..19, cols 0..1 never is
-    assert lab[18, 10] == 1 and lab[3, 10] == 1 and (lab[5:8, 5:8] == 2).all() and (lab[17:20, :2] == 255).all()
-    assert set(np.unique(lab)) == {1, 2, 3, 255} and (lab[:4, :4] == 255).all()
+    assert lab[18, 10] == 1 and lab[3, 10] == 1 and (lab[5:8, 5:8] == 2).all() and (lab[17:20, :2] == 4).all()
+    assert set(np.unique(lab)) == {1, 2, 3, 4, 255} and (lab[:4, :4] == 255).all()
     # the road straddles rows 11/12 with 0.3 of each pixel: below the threshold, so the farmland majority (0.7) wins there
     assert set(np.unique(lab[11:13, 10:])) == {1} and set(np.unique(score[11:13, 10:])) == {1}
     assert np.allclose(frac[5:8, 5:8], 1) and frac.sum() == pytest.approx(9, abs=0.2)
@@ -325,7 +325,7 @@ def test_overlap_order_water_first_then_building_then_other_human_made():
     w = f32(1, 1, 0, 0, 0)                    # OSM water under the first two (e.g. a pier or a bridge)
     scl = f32(1, 1, 0, 0, 0)
     train, score = compose_month(b, o, f32(0, 0, 0, 0, 0), w, scl, cfg)
-    assert train.tolist() == [[0, 0, 3, 2, 255]] and score.tolist() == [[0, 0, 3, 2, 255]]
+    assert train.tolist() == [[0, 0, 3, 2, 4]] and score.tolist() == [[0, 0, 3, 2, 4]]
     # a building on a pixel where the sources disagree about water is left out, not labelled building
     train, _ = compose_month(f32(1), f32(0), f32(0), f32(1), f32(0.0), cfg)
     assert train.tolist() == [[255]]
@@ -441,3 +441,81 @@ def test_agricultural_is_last_in_the_overlap_order():
     # water still wins over farmland
     train, _ = compose_month(frac(0), frac(0), frac(1), frac(1), frac(1), cfg)
     assert train.tolist() == [[0]]
+
+
+# ---- other (code 4) and the WorldCover / Esri check ----
+
+def test_other_needs_no_osm_cover_and_no_check_flag():
+    cfg = make_cfg()
+    b, o, a = frac(0, 0, 0, 0), frac(0, 0, 0, 0), frac(0, 0, 0.3, 0)
+    veto = np.array([[False, True, False, False]])
+    train, score = compose_labels(b, o, a, cfg, veto)
+    assert train.tolist() == [[4, 255, 255, 4]]                  # vetoed: left out; a sliver of farmland: mixed, left out
+    assert score.tolist() == [[4, 255, 4, 4]]                    # the sliver is mostly uncovered: scored other, unless vetoed
+
+
+def test_checks_never_create_a_positive_label_and_never_change_codes_0_to_3():
+    cfg = make_cfg()
+    b, o, a = frac(1, 0, 0, 0, 0), frac(0, 1, 0, 0, 0), frac(0, 0, 1, 0, 0)
+    w, scl = frac(0, 0, 0, 1, 0), frac(0, 0, 0, 1, 0)
+    for veto in (np.zeros((1, 5), bool), np.ones((1, 5), bool)):
+        train, score = compose_month(b, o, a, w, scl, cfg, veto)
+        assert train.tolist()[0][:4] == [2, 3, 1, 0] and score.tolist()[0][:4] == [2, 3, 1, 0]
+    # an unmapped pixel the maps call cropland is not agricultural: it is left out
+    train, _ = compose_month(frac(0), frac(0), frac(0), frac(0), frac(0), cfg, np.array([[True]]))
+    assert train.tolist() == [[255]]
+
+
+def test_other_only_where_water_sources_agree_dry():
+    cfg = make_cfg()
+    z = frac(0, 0, 0)
+    train, _ = compose_month(z, z, z, frac(0, 0, 1), frac(0.0, 0.3, 0.0), cfg)
+    assert train.tolist() == [[4, 255, 255]]     # in-between SCL share and OSM-water-but-SCL-dry are left out, not other
+
+
+def test_check_codes_are_config_and_in_the_fingerprint():
+    base = make_cfg()
+    other = Config.model_validate({**base.model_dump(mode="json"), "labels": {"other_check": {"worldcover": [40], "esri": [5, 7]}}})
+    assert other.label_fingerprint() != base.label_fingerprint()
+
+
+def test_min_class_pixels_is_report_only_not_in_the_fingerprint():
+    base = make_cfg()
+    other = Config.model_validate({**base.model_dump(mode="json"), "labels": {"min_class_pixels": 5}})
+    assert other.label_fingerprint() == base.label_fingerprint() and other.labels.min_class_pixels == 5
+
+
+def test_check_masks_use_configured_codes():
+    from landcover_v3.checks import check_masks
+    codes = {"worldcover": np.array([[40, 50, 10, 0]], np.uint8), "esri": np.array([[5, 7, 2, 0]], np.uint8)}
+    m = check_masks(codes, make_cfg())
+    assert m.tolist() == [[[1, 1, 0, 0]], [[1, 1, 0, 0]]]
+    codes["worldcover"][0, 2] = 30
+    assert check_masks(codes, make_cfg()).sum() == 4
+
+
+@responses.activate
+def test_build_labels_writes_check_raster_and_vetoes_other(monkeypatch):
+    import landcover_v3.labels as labels
+    from landcover_v3.paths import other_check_path
+    g = _geo_grid()
+    _route(g)
+    _land(_land_cols(g, -5, 25))
+    _sidecar(g, 6, 0.0)
+    wc = np.zeros(g.shape, np.uint8)
+    wc[0:3, 15:19] = 40                      # cropland says WorldCover, over bare ground OSM does not map
+    es = np.zeros(g.shape, np.uint8)
+    es[0:2, 4:8] = 7                         # built area says Esri (over the sick lake, whatever OSM thinks)
+    calls = []
+    monkeypatch.setattr(labels, "read_check_codes", lambda t, gr, c: calls.append(t) or {"worldcover": wc, "esri": es})
+    cfg = make_cfg()
+    assert build_labels("36RUV", cfg, months=[6], grid=g, session=requests.Session()) == {6: "built"}
+    lab = _lab("36RUV", 6)
+    with rasterio.open(local(other_check_path("36RUV", 2021))) as ds:
+        chk = ds.read()
+        assert ds.descriptions == ("worldcover_check", "esri_check") and ds.tags()["inputs_hash"] == static_fingerprint(cfg)
+    assert chk[0].sum() == 12 and chk[1].sum() == 8
+    assert (lab == 4).sum() > 0 and (lab[0:3, 15:19] != 4).all()     # vetoed pixels never become other
+    assert set(np.unique(lab[0:3, 15:19])) <= {1, 255}               # ...and the maps made no positive: only OSM farmland (1) or left out
+    # same config: the check is not fetched again
+    assert build_labels("36RUV", cfg, months=[6], grid=g) == {6: "skipped"} and calls == ["36RUV"]

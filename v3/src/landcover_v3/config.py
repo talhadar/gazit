@@ -164,6 +164,13 @@ class Osm(_Strict):
         return self
 
 
+class OtherCheck(_Strict):
+    """Codes of the 2021 maps that say cropland or built-up. Such pixels are removed from ``other``; the maps never
+    create a positive label. WorldCover v200: 40 cropland, 50 built-up. Esri 9-class: 5 crops, 7 built area."""
+    worldcover: list[int] = [40, 50]
+    esri: list[int] = [5, 7]
+
+
 class LabelRules(_Strict):
     building_min_fraction: float = 0.5
     other_human_made_min_fraction: float = 0.5
@@ -172,6 +179,8 @@ class LabelRules(_Strict):
     water_min_fraction: float = 0.5      # OSM water (inland or sea) share of a pixel for OSM to say "water"
     scl_water_min: float = 0.5           # monthly SCL water share >= this confirms OSM water
     scl_not_water_max: float = 0.1       # SCL water share <= this is needed to call a pixel not-water
+    other_check: OtherCheck = OtherCheck()
+    min_class_pixels: int = 1000         # coverage report: a class with fewer labelled pixels (monthly mean) on a tile is skipped there
 
     @model_validator(mode="after")
     def _check(self) -> "LabelRules":
@@ -187,6 +196,8 @@ class LabelRules(_Strict):
             raise ValueError("agricultural_min_fraction must be in (0, 1]")
         if self.supersample < 1:
             raise ValueError("supersample must be >= 1")
+        if self.min_class_pixels < 0:
+            raise ValueError("min_class_pixels must be >= 0")
         return self
 
 
@@ -223,6 +234,19 @@ class Water(_Strict):
     extra: list[ExtraMonths] = []         # tile-months beyond the training/holdout year (e.g. Gaza 2022)
 
 
+class Report(_Strict):
+    """Coverage report settings (previews only; no effect on the labels)."""
+    previews_per_tile: int = 3
+    preview_size: int = 768
+    preview_month: int = 6
+
+    @model_validator(mode="after")
+    def _check(self) -> "Report":
+        if self.previews_per_tile < 0 or self.preview_size < 16 or not 1 <= self.preview_month <= 12:
+            raise ValueError("report: previews_per_tile >= 0, preview_size >= 16, preview_month 1..12")
+        return self
+
+
 class Config(_Strict):
     year: int
     tiles: Tiles
@@ -231,14 +255,16 @@ class Config(_Strict):
     labels: LabelRules = LabelRules()
     compositing: Compositing = Compositing()
     water: Water = Water()
+    report: Report = Report()
 
     def label_fingerprint(self) -> str:
         """Hash of everything that shapes the label rasters (incl. the SCL water thresholds): class codes, OSM snapshot and tags, thresholds.
-        The API URL, timeouts, retries and box splitting only change how data is fetched, not what it is."""
+        The API URL, timeouts, retries and box splitting only change how data is fetched, not what it is;
+        ``min_class_pixels`` only flags classes in the report."""
         osm = self.osm.model_dump(mode="json", exclude={"api_url", "timeout_s", "retries", "split",
                                                          "max_depth", "max_features_per_box"})
         payload = {"classes": self.classes.model_dump(mode="json"), "osm": osm,
-                   "labels": self.labels.model_dump(mode="json")}
+                   "labels": self.labels.model_dump(mode="json", exclude={"min_class_pixels"})}
         return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
 
 

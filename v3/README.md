@@ -53,6 +53,33 @@ PYTHONPATH=v3/src uv run pytest v3/tests -q                              # tests
   hold built cover are mixed (untrained), as before; agricultural joins the majority vote of `label_score`.
 - The preview shows agricultural in green and the farmland fraction.
 
+### other (code 4) and the WorldCover / Esri check
+
+- `other` = dry pixel with **no** OSM cover at all (building, infrastructure and farmland share all 0) where neither WorldCover
+  2021 nor Esri 2021 says cropland or built-up (`labels.other_check`: WorldCover 40, 50; Esri 5, 7). The two maps **only remove**
+  pixels from `other` (they stay `255`, not trained on); they never create or change codes 0-3.
+- The maps are read onto the tile grid once per tile (nearest neighbour) and stored as `..._<year>_other_check.tif` (bands
+  `worldcover_check`, `esri_check`); the check codes are in the label fingerprint. `LANDCOVER_ESRI_URL` overrides the Esri
+  source (template with `{zone_band}`, `{year}`, `{next_year}`).
+- Partly covered pixels (some OSM cover, nothing qualifying) are still not trained on, but `label_score` now gives them the
+  majority class, which is `other` when the uncovered part holds most of the pixel (unless the check removed it).
+
+## Label coverage report
+
+```bash
+v3/run.sh labels -c v3/configs/v3.yaml -v            # all 13 training + 3 holdout tiles, every month (needs the SCL sidecars)
+v3/run.sh report -c v3/configs/v3.yaml -v            # labels/v3/report/coverage.{json,md} + previews/*.png
+v3/run.sh report -c v3/configs/v3.yaml -t 36RUV --no-previews
+```
+
+- Per tile and class: labelled pixels per month (mean over the built months, with min/max), share of the tile, and a
+  `skipped` flag when the mean is below `labels.min_class_pixels` (report only, not in the fingerprint).
+- Share left out of training, by exclusive reason: `no_valid_scl`, `water_disagreement`, `mixed`, `worldcover_check`,
+  `esri_check`, `both_checks`.
+- The report records the OSM snapshot, the label fingerprint, thresholds, check codes and the ohsome tag filters.
+- Previews: `report.previews_per_tile` windows of `report.preview_size` px per tile, the most class-diverse of
+  `report.preview_month` (imagery, labels over imagery, fractions, SCL share and the check panel).
+
 ## SCL water share (sidecar rasters)
 
 ```bash
