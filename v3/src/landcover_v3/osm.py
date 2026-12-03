@@ -15,7 +15,7 @@ from typing import Callable
 import requests
 
 from .config import Config
-from .paths import osm_buildings_path
+from .paths import osm_cache_path
 
 log = logging.getLogger("landcover_v3.osm")
 
@@ -30,8 +30,12 @@ class _TooBig(Exception):
     """This box is too slow or too dense for one request: split it."""
 
 
+def key_of(filt: str) -> str:
+    return hashlib.sha256(filt.encode()).hexdigest()[:8]
+
+
 def filter_key(cfg: Config) -> str:
-    return hashlib.sha256(cfg.osm.building.ohsome_filter().encode()).hexdigest()[:8]
+    return key_of(cfg.osm.building.ohsome_filter())
 
 
 def split_box(box: Box, n: int) -> list[Box]:
@@ -46,12 +50,13 @@ def _feature_id(f: dict) -> str:
     return str(fid) if fid is not None else json.dumps(f.get("geometry"), sort_keys=True)
 
 
-def _query(cfg: Config, box: Box, session, sleep: Callable[[float], None]) -> list[dict]:
+def _query(cfg: Config, filt: str, tags: bool, box: Box, session, sleep: Callable[[float], None]) -> list[dict]:
     """One box, with retries. Raises _TooBig (split it) or OsmError."""
     o = cfg.osm
     data = {"bboxes": ",".join(f"{v:.6f}" for v in box), "time": o.snapshot,
-            "filter": o.building.ohsome_filter(),
-            "clipGeometry": "false"}  # whole footprints, so one that crosses a box edge is identical in both boxes
+            "filter": filt,
+            # whole features, so one that crosses a box edge is identical in both boxes
+            "clipGeometry": "false", **({"properties": "tags"} if tags else {})}
     last = "no attempt"
     for attempt in range(o.retries):
         if attempt:
@@ -84,33 +89,46 @@ def _query(cfg: Config, box: Box, session, sleep: Callable[[float], None]) -> li
     raise OsmError(f"ohsome unreachable or failing for box {box} after {o.retries} tries: {last}")
 
 
-def _fetch_box(cfg: Config, box: Box, depth: int, session, sleep, out: dict[str, dict]) -> None:
+def _fetch_box(cfg: Config, filt: str, tags: bool, box: Box, depth: int, session, sleep, out: dict[str, dict]) -> None:
     try:
-        feats = _query(cfg, box, session, sleep)
+        feats = _query(cfg, filt, tags, box, session, sleep)
     except _TooBig as why:
         if depth >= cfg.osm.max_depth:
             raise OsmError(f"box {box} still too big for ohsome ({why}) after {depth} splits") from None
         log.info("box %s too big (%s): quartering", box, why)
         for sub in split_box(box, 2):
-            _fetch_box(cfg, sub, depth + 1, session, sleep, out)
+            _fetch_box(cfg, filt, tags, sub, depth + 1, session, sleep, out)
         return
     for f in feats:
         out.setdefault(_feature_id(f), f)
 
 
-def fetch_buildings(cfg: Config, tile: str, bbox: Box, session=None,
-                    sleep: Callable[[float], None] = time.sleep) -> list[dict]:
-    """GeoJSON building features (lon/lat) for the tile at the configured snapshot; cached on first success."""
-    ref = osm_buildings_path(cfg.osm.snapshot, tile, filter_key(cfg))
+def fetch_features(cfg: Config, tile: str, bbox: Box, name: str, filt: str, session=None,
+                   sleep: Callable[[float], None] = time.sleep, tags: bool = False) -> list[dict]:
+    """GeoJSON features (lon/lat) matching ``filt`` for the tile at the configured snapshot; cached on first success."""
+    ref = osm_cache_path(cfg.osm.snapshot, tile, key_of(filt), name)
     if ref.exists():
-        log.info("%s: OSM buildings cached (%s)", tile, cfg.osm.snapshot)
+        log.info("%s: OSM %s cached (%s)", tile, name, cfg.osm.snapshot)
         return ref.read_json()["features"]
     session = session or requests.Session()
     found: dict[str, dict] = {}
     for box in split_box(bbox, cfg.osm.split):
-        _fetch_box(cfg, box, 0, session, sleep, found)
+        _fetch_box(cfg, filt, tags, box, 0, session, sleep, found)
     feats = list(found.values())
-    log.info("%s: fetched %d OSM buildings at %s", tile, len(feats), cfg.osm.snapshot)
-    ref.write_json({"snapshot": cfg.osm.snapshot, "filter": cfg.osm.building.ohsome_filter(),
-                    "bbox": list(bbox), "features": feats})
+    log.info("%s: fetched %d OSM %s at %s", tile, len(feats), name, cfg.osm.snapshot)
+    ref.write_json({"snapshot": cfg.osm.snapshot, "filter": filt, "bbox": list(bbox), "features": feats})
     return feats
+
+
+def fetch_buildings(cfg: Config, tile: str, bbox: Box, session=None,
+                    sleep: Callable[[float], None] = time.sleep) -> list[dict]:
+    return fetch_features(cfg, tile, bbox, "buildings", cfg.osm.building.ohsome_filter(), session, sleep)
+
+
+def fetch_other_human_made(cfg: Config, tile: str, bbox: Box, session=None,
+                           sleep: Callable[[float], None] = time.sleep) -> dict[str, list[dict]]:
+    """{'roads', 'rail', 'areas'} feature lists; any failure raises OsmError before anything is used."""
+    t = cfg.osm.other_human_made
+    return {"roads": fetch_features(cfg, tile, bbox, "roads", t.roads_filter(), session, sleep, tags=True),
+            "rail": fetch_features(cfg, tile, bbox, "rail", t.rail_filter(), session, sleep),
+            "areas": fetch_features(cfg, tile, bbox, "areas", t.areas_filter(), session, sleep)}

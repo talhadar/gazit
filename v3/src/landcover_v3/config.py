@@ -67,6 +67,52 @@ class BuildingTags(_Strict):
         return " and ".join(parts)
 
 
+def _values_expr(key: str, values: list[str]) -> str:
+    if not values or values == ["*"]:
+        return f"{key}=*"
+    return f"{key}={values[0]}" if len(values) == 1 else f"{key} in ({', '.join(values)})"
+
+
+def _any_of(tags: dict[str, list[str]]) -> str:
+    return "(" + " or ".join(_values_expr(k, v) for k, v in tags.items()) + ")"
+
+
+DEFAULT_ROAD_WIDTHS = {"motorway": 20, "motorway_link": 10, "trunk": 16, "trunk_link": 8, "primary": 12,
+                       "primary_link": 7, "secondary": 10, "secondary_link": 6, "tertiary": 8, "tertiary_link": 5,
+                       "unclassified": 6, "residential": 6, "living_street": 5, "service": 4}
+
+
+class OtherHumanMadeTags(_Strict):
+    """Non-building built surfaces. Roads/rail are lines buffered to a width (m); ``areas`` are polygons.
+    Paths, tracks and footways are absent from ``road_widths`` and so ignored; ``area_exclude`` always wins."""
+    road_widths: dict[str, float] = DEFAULT_ROAD_WIDTHS
+    rail_tags: dict[str, list[str]] = {"railway": ["rail", "light_rail", "narrow_gauge"]}
+    rail_width: float = 6
+    areas: dict[str, list[str]] = {
+        "landuse": ["industrial", "commercial", "retail", "construction", "quarry", "landfill", "railway"],
+        "aeroway": ["runway", "taxiway", "apron"], "amenity": ["parking"], "power": ["plant", "substation"],
+        "plant:source": ["solar"], "generator:source": ["solar"], "man_made": ["works"]}
+    area_exclude: dict[str, list[str]] = {
+        "landuse": ["residential", "military", "cemetery"], "aeroway": ["aerodrome"],
+        "military": ["*"], "leisure": ["pitch"]}
+
+    @model_validator(mode="after")
+    def _check(self) -> "OtherHumanMadeTags":
+        if any(w <= 0 for w in self.road_widths.values()) or self.rail_width <= 0:
+            raise ValueError("road and rail widths must be > 0")
+        return self
+
+    def roads_filter(self) -> str:
+        return f"highway in ({', '.join(self.road_widths)}) and geometry:line"
+
+    def rail_filter(self) -> str:
+        return f"{_any_of(self.rail_tags)} and geometry:line"
+
+    def areas_filter(self) -> str:
+        f = f"{_any_of(self.areas)} and geometry:polygon"
+        return f"{f} and not {_any_of(self.area_exclude)}" if self.area_exclude else f
+
+
 class Osm(_Strict):
     snapshot: str
     api_url: str = "https://api.ohsome.org/v1/elements/geometry"
@@ -76,6 +122,7 @@ class Osm(_Strict):
     max_depth: int = 3
     max_features_per_box: int = 200_000
     building: BuildingTags = BuildingTags()
+    other_human_made: OtherHumanMadeTags = OtherHumanMadeTags()
 
     @field_validator("snapshot")
     @classmethod
@@ -93,12 +140,15 @@ class Osm(_Strict):
 
 class LabelRules(_Strict):
     building_min_fraction: float = 0.5
+    other_human_made_min_fraction: float = 0.5
     supersample: int = 4
 
     @model_validator(mode="after")
     def _check(self) -> "LabelRules":
         if not 0 < self.building_min_fraction <= 1:
             raise ValueError("building_min_fraction must be in (0, 1]")
+        if not 0 < self.other_human_made_min_fraction <= 1:
+            raise ValueError("other_human_made_min_fraction must be in (0, 1]")
         if self.supersample < 1:
             raise ValueError("supersample must be >= 1")
         return self

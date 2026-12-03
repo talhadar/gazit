@@ -10,7 +10,8 @@ def labels_dir(tile: str) -> Ref:
 
 
 def label_path(tile: str, year: int) -> Ref:
-    """uint8 label raster (2 building, 255 not labelled in the tracer); carries ``inputs_hash``."""
+    """uint8, band 1 'label' (training), band 2 'label_score' (scoring); 255 = not trained on / not labelled yet.
+    Carries ``inputs_hash``."""
     return labels_dir(tile) / f"{tile}_{year}_label.tif"
 
 
@@ -19,6 +20,15 @@ def building_fraction_path(tile: str, year: int) -> Ref:
     return labels_dir(tile) / f"{tile}_{year}_building_fraction.tif"
 
 
+def osm_cache_path(snapshot: str, tile: str, filter_key: str, name: str) -> Ref:
+    """Cached ohsome answer (``name``: buildings, roads, rail, areas), per snapshot, tile and tag filter."""
+    return artifact("labels", f"v3/osm/{snapshot}/{tile}_{filter_key}/{name}.json")
+
+
 def osm_buildings_path(snapshot: str, tile: str, filter_key: str) -> Ref:
-    """Cached ohsome answer, per snapshot, tile and tag filter."""
-    return artifact("labels", f"v3/osm/{snapshot}/{tile}_{filter_key}/buildings.json")
+    return osm_cache_path(snapshot, tile, filter_key, "buildings")
+
+
+def other_human_made_fraction_path(tile: str, year: int) -> Ref:
+    """float32 share of each pixel covered by buffered roads, rail and infrastructure polygons."""
+    return labels_dir(tile) / f"{tile}_{year}_other_human_made_fraction.tif"

@@ -8,30 +8,40 @@ from rasterio.windows import Window
 from landcover.paths import composite_path
 
 from .config import Config
-from .paths import building_fraction_path, label_path
+from .paths import building_fraction_path, label_path, other_human_made_fraction_path
 
 BUILDING_RGBA = (0.91, 0.25, 0.17, 0.75)
+OTHER_HUMAN_MADE_RGBA = (0.15, 0.45, 0.95, 0.75)
 
 
-def overlay(rgb: np.ndarray, label: np.ndarray, building_code: int) -> np.ndarray:
-    """(H, W, 3) float image with building pixels blended in red."""
+def overlay(rgb: np.ndarray, label: np.ndarray, building_code: int, ohm_code: int | None = None) -> np.ndarray:
+    """(H, W, 3) float image with building pixels blended in red and other_human_made in blue."""
     out = rgb.copy()
-    m = label == building_code
-    a = BUILDING_RGBA[3]
-    out[m] = (1 - a) * out[m] + a * np.array(BUILDING_RGBA[:3])
+    for code, rgba in ((building_code, BUILDING_RGBA), (ohm_code, OTHER_HUMAN_MADE_RGBA)):
+        if code is None:
+            continue
+        m = label == code
+        out[m] = (1 - rgba[3]) * out[m] + rgba[3] * np.array(rgba[:3])
     return out
 
 
-def render_preview(rgb: np.ndarray, fraction: np.ndarray, label: np.ndarray, building_code: int, out, title: str = "") -> None:
+def render_preview(rgb: np.ndarray, fraction: np.ndarray, label: np.ndarray, building_code: int, out, title: str = "",
+                   ohm_fraction: np.ndarray | None = None, ohm_code: int | None = None) -> None:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, ax = plt.subplots(1, 3, figsize=(18, 6.5), sharex=True, sharey=True)
+    n = 3 if ohm_fraction is None else 4
+    fig, ax = plt.subplots(1, n, figsize=(6 * n, 6.5), sharex=True, sharey=True)
     ax[0].imshow(rgb); ax[0].set_title(f"{title} imagery")
-    ax[1].imshow(overlay(rgb, label, building_code), interpolation="nearest"); ax[1].set_title("labels over imagery (red = building)")
+    ax[1].imshow(overlay(rgb, label, building_code, ohm_code), interpolation="nearest")
+    ax[1].set_title("labels over imagery (red = building, blue = other human-made)")
     im = ax[2].imshow(fraction, cmap="magma", vmin=0, vmax=1, interpolation="nearest"); ax[2].set_title("building footprint fraction")
     fig.colorbar(im, ax=ax[2], fraction=0.046)
+    if ohm_fraction is not None:
+        im = ax[3].imshow(ohm_fraction, cmap="viridis", vmin=0, vmax=1, interpolation="nearest")
+        ax[3].set_title("roads / rail / infrastructure fraction")
+        fig.colorbar(im, ax=ax[3], fraction=0.046)
     for a in ax:
         a.axis("off")
     fig.tight_layout()
@@ -48,4 +58,8 @@ def preview_png(tile: str, cfg: Config, month: int, out, window: tuple[int, int,
         label = ds.read(1, window=win)
     with building_fraction_path(tile, cfg.year).read() as p, rasterio.open(p) as ds:
         fraction = ds.read(1, window=win)
-    render_preview(rgb, fraction, label, cfg.classes.codes["building"], out, f"{tile} {cfg.year}{month:02d}")
+    with other_human_made_fraction_path(tile, cfg.year).read() as p, rasterio.open(p) as ds:
+        ohm = ds.read(1, window=win)
+    codes = cfg.classes.codes
+    render_preview(rgb, fraction, label, codes["building"], out, f"{tile} {cfg.year}{month:02d}",
+                   ohm, codes["other_human_made"])

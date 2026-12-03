@@ -15,3 +15,16 @@ def test_render_preview_writes_png(tmp_path):
     p = tmp_path / "p.png"
     render_preview(np.zeros((8, 8, 3), np.float32), np.zeros((8, 8), np.float32), np.full((8, 8), 255, np.uint8), 2, p)
     assert p.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_overlay_colours_other_human_made_distinct_from_building():
+    rgb = np.zeros((1, 3, 3), np.float32)
+    out = overlay(rgb, np.array([[2, 3, 255]], np.uint8), 2, 3)
+    assert out[0, 0, 0] > out[0, 0, 2] and out[0, 1, 2] > out[0, 1, 0] and out[0, 2].sum() == 0
+
+
+def test_render_preview_with_other_human_made_panel(tmp_path):
+    p = tmp_path / "p.png"
+    z = np.zeros((8, 8), np.float32)
+    render_preview(np.zeros((8, 8, 3), np.float32), z, np.full((8, 8), 3, np.uint8), 2, p, ohm_fraction=z, ohm_code=3)
+    assert p.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"

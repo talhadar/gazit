@@ -1,9 +1,12 @@
-"""Label raster for one tile from OSM. Tracer scope: building only.
+"""Label raster for one tile from OSM: building and other_human_made (the other classes come in later phases).
 
-``label`` is uint8: the building code where the footprint fraction >= ``building_min_fraction``,
-``classes.nodata`` everywhere else (the other classes arrive in later phases). The footprint fraction
-(share of each pixel covered, on a ``supersample`` x ``supersample`` sub-pixel grid, overlaps counted
-once) is stored beside it. The label raster carries the fingerprint and is written last.
+Covered shares (on a ``supersample`` x ``supersample`` sub-pixel grid, overlaps counted once) are stored as
+``building_fraction`` and ``other_human_made_fraction``. The label raster has two uint8 bands:
+``label`` (training) and ``label_score`` (scoring). Precedence: building > other_human_made, each needing its
+share >= its threshold. A pixel with some built cover but neither qualifying is *mixed*: ``nodata`` in the
+training band, and in the scoring band whichever of building / other_human_made / uncovered holds most of it
+(``nodata`` where uncovered wins, until the remaining classes exist). The label raster carries the
+fingerprint and is written last.
 """
 from __future__ import annotations
 
@@ -18,8 +21,8 @@ from rasterio.warp import transform_bounds
 from shapely import STRtree
 
 from .config import Config
-from .osm import fetch_buildings
-from .paths import building_fraction_path, label_path
+from .osm import fetch_buildings, fetch_other_human_made
+from .paths import building_fraction_path, label_path, other_human_made_fraction_path
 from .raster import Grid, stored_hash, tile_grid, write_cog
 
 log = logging.getLogger("landcover_v3.labels")
@@ -61,34 +64,88 @@ def footprint_fraction(geoms: list, grid: Grid, supersample: int = 4, block_rows
     return out
 
 
-def building_label(fraction: np.ndarray, cfg: Config) -> np.ndarray:
-    label = np.full(fraction.shape, cfg.classes.nodata, np.uint8)
-    label[fraction >= cfg.labels.building_min_fraction] = cfg.classes.codes["building"]
-    return label
+def buffer_lines(lines: list, widths: list[float]) -> list:
+    """Buffer projected line geometries to total width ``widths[i]`` metres."""
+    return [g.buffer(w / 2) for g, w in zip(lines, widths)]
+
+
+def other_human_made_geoms(osm: dict[str, list[dict]], cfg: Config, crs) -> list:
+    """Buffered roads (width by highway class), buffered rail and area polygons, projected to ``crs``.
+    Features of the wrong geometry type or a road class missing from the width table are dropped."""
+    t = cfg.osm.other_human_made
+    line_types = {"LineString", "MultiLineString"}
+    poly_types = {"Polygon", "MultiPolygon"}
+
+    def shapes(feats, types, widths=None):
+        keep, ws = [], []
+        for f in feats:
+            g = f.get("geometry")
+            if not g or g.get("type") not in types:
+                continue
+            if widths is not None:
+                w = widths.get((f.get("properties") or {}).get("highway"))
+                if w is None:
+                    continue
+                ws.append(w)
+            keep.append(shapely.geometry.shape(g))
+        return keep, ws
+
+    roads, rw = shapes(osm["roads"], line_types, t.road_widths)
+    rail, _ = shapes(osm["rail"], line_types)
+    areas, _ = shapes(osm["areas"], poly_types)
+    out = buffer_lines(project(roads, "EPSG:4326", crs), rw)
+    out += buffer_lines(project(rail, "EPSG:4326", crs), [t.rail_width] * len(rail))
+    return out + project(areas, "EPSG:4326", crs)
+
+
+def compose_labels(building_frac: np.ndarray, ohm_frac: np.ndarray, cfg: Config) -> tuple[np.ndarray, np.ndarray]:
+    """(train, score) uint8 label bands from the two cover shares; see the module docstring."""
+    c, nd = cfg.classes.codes, cfg.classes.nodata
+    b = building_frac
+    o = np.minimum(ohm_frac, 1 - b)  # infrastructure under a building counts once, for the building
+    is_b = b >= cfg.labels.building_min_fraction
+    is_o = ~is_b & (o >= cfg.labels.other_human_made_min_fraction)
+    train = np.full(building_frac.shape, nd, np.uint8)
+    train[is_b] = c["building"]
+    train[is_o] = c["other_human_made"]
+    rest = np.clip(1 - b - o, 0, 1)
+    mixed = ~is_b & ~is_o & ((b > 0) | (o > 0))
+    score = train.copy()
+    score[mixed & (b >= o) & (b > rest)] = c["building"]
+    score[mixed & (o > b) & (o > rest)] = c["other_human_made"]
+    return train, score
 
 
 def build_labels(tile: str, cfg: Config, grid: Grid | None = None, force: bool = False, session=None):
-    """Write the building fraction and label rasters of a tile; returns their refs.
+    """Write the fraction and label rasters of a tile; returns (building fraction, label) refs.
 
-    Idempotent: skipped when the stored fingerprint matches (snapshot, tags, thresholds, class codes);
+    Idempotent: skipped when the stored fingerprint matches (snapshot, tags, widths, thresholds, class codes);
     rebuilt otherwise or with ``force``. Raises OsmError before writing anything if OSM data is incomplete.
     """
     year = cfg.year
-    frac_p, lab_p = building_fraction_path(tile, year), label_path(tile, year)
+    frac_p, ohm_p, lab_p = (building_fraction_path(tile, year), other_human_made_fraction_path(tile, year),
+                            label_path(tile, year))
     fp = cfg.label_fingerprint()
-    if not force and frac_p.exists() and lab_p.exists() and stored_hash(lab_p) == fp:
+    if not force and frac_p.exists() and ohm_p.exists() and lab_p.exists() and stored_hash(lab_p) == fp:
         log.info("%s: labels exist (fingerprint %s), skipping", tile, fp)
         return frac_p, lab_p
     grid = grid or tile_grid(tile, year)
     bbox = transform_bounds(grid.crs, "EPSG:4326", *grid.bounds)
     feats = fetch_buildings(cfg, tile, bbox, session=session)
+    osm = fetch_other_human_made(cfg, tile, bbox, session=session)
     geoms = [shapely.geometry.shape(f["geometry"]) for f in feats if f.get("geometry")]
-    fraction = footprint_fraction(project(geoms, "EPSG:4326", grid.crs), grid, cfg.labels.supersample)
-    label = building_label(fraction, cfg)
-    write_cog(frac_p, fraction, grid, ["building_fraction"], dtype="float32")
-    write_cog(lab_p, label, grid, ["label"], nodata=cfg.classes.nodata,
+    b_frac = footprint_fraction(project(geoms, "EPSG:4326", grid.crs), grid, cfg.labels.supersample)
+    o_geoms = other_human_made_geoms(osm, cfg, grid.crs)
+    o_frac = footprint_fraction(o_geoms, grid, cfg.labels.supersample)
+    train, score = compose_labels(b_frac, o_frac, cfg)
+    write_cog(frac_p, b_frac, grid, ["building_fraction"], dtype="float32")
+    write_cog(ohm_p, o_frac, grid, ["other_human_made_fraction"], dtype="float32")
+    write_cog(lab_p, np.stack([train, score]), grid, ["label", "label_score"], nodata=cfg.classes.nodata,
               tags={"inputs_hash": fp, "osm_snapshot": cfg.osm.snapshot,
                     "classes": ",".join(f"{k}={v}" for k, v in cfg.classes.codes.items())})
-    log.info("%s: %d footprints; building %.2f%% of pixels", tile, len(geoms),
-             100 * float((label == cfg.classes.codes["building"]).mean()))
+    codes = cfg.classes.codes
+    log.info("%s: %d footprints, %d infrastructure shapes; building %.2f%%, other_human_made %.2f%%, "
+             "mixed (not trained on) %.2f%% of pixels", tile, len(geoms), len(o_geoms),
+             100 * float((train == codes["building"]).mean()), 100 * float((train == codes["other_human_made"]).mean()),
+             100 * float(((b_frac > 0) | (o_frac > 0))[train == cfg.classes.nodata].sum() / train.size))
     return frac_p, lab_p
