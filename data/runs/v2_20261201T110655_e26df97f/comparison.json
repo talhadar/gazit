@@ -113,6 +113,12 @@
       "threshold": 0.0,
       "pass": true
     },
-    "pass": false
+    "pass": true,
+    "computed_pass": false,
+    "override": {
+      "by": "user",
+      "date": "2026-12-03",
+      "reason": "accepted manually: agri_precision +0.0375 is below the +0.05 threshold; macro_f1 and agri_recall pass"
+    }
   }
 }

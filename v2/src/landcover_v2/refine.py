@@ -48,10 +48,13 @@ def check_refine_manifest(stage2: dict, stage1: dict, stage1_run: "Ref | str", c
     """Refuse a stage-2 model that was not trained to follow this stage-1 run."""
     if stage2.get("kind") != KIND:
         raise ValueError(f"--refine-run is not a stage-2 run (kind={stage2.get('kind')!r}, expected {KIND!r})")
-    if stage2.get("parent_run") != run_id(stage1_run):
+    # stage 2 only sees the anchor composite and the pixels stage 1 calls human-made, so a manifest may name
+    # further stage-1 runs it is known to work with (same class mapping); the config hash is checked for its own parent only
+    own = stage2.get("parent_run") == run_id(stage1_run)
+    if not own and run_id(stage1_run) not in (stage2.get("compatible_parents") or []):
         raise ValueError(f"stage-2 model was trained for parent run {stage2.get('parent_run')!r}, "
                          f"not {run_id(stage1_run)!r}; refusing to chain them")
-    if stage2.get("parent_config_hash") != stage1.get("config_hash"):
+    if own and stage2.get("parent_config_hash") != stage1.get("config_hash"):
         raise ValueError("stage-2 parent config hash does not match the stage-1 run; refusing to chain them")
     if "single_temporal" in stage2["feature_groups"]:
         raise NotImplementedError("single_temporal features need all 12 composites at inference; "

@@ -545,13 +545,13 @@
   const fmtPct = (v) => (v == null ? "n/a" : `${(v * 100).toFixed(1)}%`);
   let models = [];              // every model the server offers, newest first
   let chosenModel = null;       // the one picked in the selector (the newest until the user picks another)
-  const kindLabel = (m) => (m.kind === "seasonal" ? `seasonal \u00b7 anchor + ${m.lag_offsets.map((k) => `M\u2212${k}`).join(", ")}` : "single image");
+  const kindLabel = (m) => (m.kind === "seasonal" ? `seasonal \u00b7 anchor + ${m.lag_offsets.map((k) => `M\u2212${k}`).join(", ")}` : m.kind === "yearly" ? "yearly \u00b7 12-month composite" : "single image");
 
   function renderModelInfo() {
     const m = chosenModel;
     const sel = $("in-model");
     sel.replaceChildren(...models.map((x) => {
-      const o = el("option", "", `${x.id} \u2014 ${x.kind === "seasonal" ? "seasonal" : "single image"}`);
+      const o = el("option", "", `${x.id} \u2014 ${x.kind === "seasonal" ? "seasonal" : x.kind === "yearly" ? "yearly" : "single image"}`);
       o.value = x.id;
       return o;
     }));

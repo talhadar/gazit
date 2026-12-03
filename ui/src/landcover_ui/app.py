@@ -445,6 +445,8 @@ def create_app(services: Services | None = None) -> FastAPI:
         found = _chosen_model(body)
         if not found:
             raise HTTPException(422, "No trained model found")
+        if found.get("kind") == "yearly":
+            raise HTTPException(422, "The yearly (v1) model is listed but jobs cannot run it yet: it needs a 12-month composite, jobs classify one month at a time")
         refinement = found["refinement"]
         refine = bool(refinement)
         model = {"id": found["id"], "run": found["run"], "config": str(model_config()),
