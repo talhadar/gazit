@@ -53,7 +53,7 @@ packages = ["src/landcover"]
 testpaths = ["tests"]
 
 [tool.pyright]
-extraPaths = [".", "src", "ui/src", "v2/src"]
+extraPaths = [".", "src", "ui/src", "v2/src", "v3/src"]
 venvPath = "."
 venv = ".venv"
 reportArgumentType = "warning"

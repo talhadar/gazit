@@ -1,0 +1,22 @@
+# v3 one-stage model. Phase 1 tracer: building labels from OpenStreetMap (ohsome API) at a pinned snapshot.
+year: 2021
+tiles:
+  train: [36RUV, 36SXA, 36RYV, 36SYC, 37RBM, 37SEA, 38SMB, 38RPV, 39SUB, 38RPN, 40QFM, 38PMB, 36QVL]
+  holdout: [40RCN, 39SWS, 37SDB]
+classes:
+  codes: {water: 0, agricultural: 1, building: 2, other_human_made: 3, other: 4}
+  nodata: 255
+osm:
+  snapshot: "2021-07-01"           # part of the label fingerprint
+  api_url: https://api.ohsome.org/v1/elements/geometry
+  timeout_s: 300
+  retries: 3                       # per request, with exponential back-off
+  split: 1                         # tile cut into split x split boxes up front
+  max_depth: 3                     # a box that fails or is too big is quartered, at most this many times
+  max_features_per_box: 200000     # more features than this in one answer -> quarter the box
+  building:
+    require: ["building=*"]
+    exclude_values: [no, ruins, construction]   # building=<value> left out
+labels:
+  building_min_fraction: 0.5       # footprint fraction >= this -> building
+  supersample: 4                   # footprints rasterised at 4x4 sub-pixels per 10 m pixel

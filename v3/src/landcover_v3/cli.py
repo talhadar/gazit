@@ -1,0 +1,67 @@
+"""landcover_v3 labels   (phase 1 tracer: OSM building labels for tiles)."""
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+from pathlib import Path
+
+from landcover.logging_setup import setup_logging
+
+from .config import load_config, validate_tile
+
+log = logging.getLogger("landcover_v3")
+
+
+def _tile(s: str) -> str:
+    try:
+        return validate_tile(s)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="landcover_v3", description=__doc__)
+    p.add_argument("--storage", type=Path, help="storage.yaml (default: $LANDCOVER_STORAGE)")
+    sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    sp = sub.add_parser("labels", help="Build OSM label rasters for tiles (and an optional preview PNG)")
+    sp.add_argument("--config", "-c", type=Path, required=True)
+    sp.add_argument("--tiles", "-t", nargs="+", type=_tile, metavar="TILE", help="default: training tiles")
+    sp.add_argument("--force", action="store_true", help="rebuild even when the fingerprint matches")
+    sp.add_argument("--preview", type=Path, metavar="PNG", help="write an imagery + labels picture (first tile)")
+    sp.add_argument("--preview-month", type=int, default=6)
+    sp.add_argument("--window", nargs=4, type=int, metavar=("COL", "ROW", "W", "H"), help="preview window")
+    sp.add_argument("--verbose", "-v", action="store_true")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    setup_logging(args.verbose)
+    if args.storage:
+        os.environ["LANDCOVER_STORAGE"] = str(args.storage)
+    from .labels import build_labels
+    from .osm import OsmError
+
+    cfg = load_config(args.config)
+    tiles = args.tiles or cfg.tiles.train
+    failed = []
+    for t in tiles:
+        try:
+            build_labels(t, cfg, force=args.force)
+        except (OsmError, FileNotFoundError) as e:
+            log.error("%s: %s", t, e)
+            failed.append(t)
+    if args.preview and tiles[0] not in failed:
+        from .preview import preview_png
+        preview_png(tiles[0], cfg, args.preview_month, args.preview, tuple(args.window) if args.window else None)
+        log.info("preview written to %s", args.preview)
+    if failed:
+        log.error("labels failed for: %s", ", ".join(failed))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
