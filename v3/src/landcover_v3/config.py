@@ -122,6 +122,21 @@ class WaterTags(_Strict):
         return f"{_any_of(self.tags)} and geometry:polygon"
 
 
+class AgriculturalTags(_Strict):
+    """Cultivated land: ``landuse`` polygons with one of these values. Meadow, grass and farmyard are deliberately absent
+    (they are not cropland); orchards and vineyards are in, as agricultural land."""
+    landuse: list[str] = ["farmland", "orchard", "vineyard", "greenhouse_horticulture", "plant_nursery", "allotments"]
+
+    @model_validator(mode="after")
+    def _check(self) -> "AgriculturalTags":
+        if not self.landuse or "*" in self.landuse:
+            raise ValueError("osm.agricultural.landuse must list explicit values")
+        return self
+
+    def ohsome_filter(self) -> str:
+        return f"{_values_expr('landuse', self.landuse)} and geometry:polygon"
+
+
 class Osm(_Strict):
     snapshot: str
     api_url: str = "https://api.ohsome.org/v1/elements/geometry"
@@ -133,6 +148,7 @@ class Osm(_Strict):
     building: BuildingTags = BuildingTags()
     other_human_made: OtherHumanMadeTags = OtherHumanMadeTags()
     water: WaterTags = WaterTags()
+    agricultural: AgriculturalTags = AgriculturalTags()
 
     @field_validator("snapshot")
     @classmethod
@@ -151,6 +167,7 @@ class Osm(_Strict):
 class LabelRules(_Strict):
     building_min_fraction: float = 0.5
     other_human_made_min_fraction: float = 0.5
+    agricultural_min_fraction: float = 0.5   # farmland share (not under building / other_human_made) -> agricultural
     supersample: int = 4
     water_min_fraction: float = 0.5      # OSM water (inland or sea) share of a pixel for OSM to say "water"
     scl_water_min: float = 0.5           # monthly SCL water share >= this confirms OSM water
@@ -166,6 +183,8 @@ class LabelRules(_Strict):
             raise ValueError("building_min_fraction must be in (0, 1]")
         if not 0 < self.other_human_made_min_fraction <= 1:
             raise ValueError("other_human_made_min_fraction must be in (0, 1]")
+        if not 0 < self.agricultural_min_fraction <= 1:
+            raise ValueError("agricultural_min_fraction must be in (0, 1]")
         if self.supersample < 1:
             raise ValueError("supersample must be >= 1")
         return self

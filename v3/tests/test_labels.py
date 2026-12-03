@@ -42,7 +42,7 @@ def frac(*v):
 
 def test_building_threshold_and_ohm_threshold():
     cfg = make_cfg()
-    train, _ = compose_labels(frac(0, 0.49, 0.5, 1.0, 0, 0, 0), frac(0, 0, 0, 0, 0.49, 0.5, 1.0), cfg)
+    train, _ = compose_labels(frac(0, 0.49, 0.5, 1.0, 0, 0, 0), frac(0, 0, 0, 0, 0.49, 0.5, 1.0), frac(*[0] * 7), cfg)
     assert train.tolist() == [[255, 255, 2, 2, 255, 3, 3]]
 
 
@@ -50,12 +50,12 @@ def test_infrastructure_share_excludes_the_part_under_a_building():
     # with a stricter building threshold (0.9) a pixel can hold 0.6 building and 0.7 infrastructure:
     # only 0.4 is free of building, below 0.5, so it is mixed rather than other_human_made
     cfg = make_cfg(); cfg = Config.model_validate({**cfg.model_dump(mode="json"), "labels": {"building_min_fraction": 0.9}})
-    train, score = compose_labels(frac(0.6, 0.2), frac(0.7, 0.7), cfg)
+    train, score = compose_labels(frac(0.6, 0.2), frac(0.7, 0.7), frac(0, 0), cfg)
     assert train.tolist() == [[255, 3]] and score.tolist() == [[2, 3]]
 
 
 def test_building_wins_over_other_human_made():
-    train, score = compose_labels(frac(0.6, 0.0), frac(1.0, 1.0), make_cfg())
+    train, score = compose_labels(frac(0.6, 0.0), frac(1.0, 1.0), frac(0, 0), make_cfg())
     assert train.tolist() == [[2, 3]] and score.tolist() == [[2, 3]]
 
 
@@ -63,7 +63,7 @@ def test_mixed_pixels_not_trained_but_scored_by_majority():
     # b / o shares: building 0.4 + road 0.3 -> building holds most; building 0.1 + road 0.48 -> road;
     # 0.2 building only -> uncovered holds most (nothing to score yet); 0.45 + 0.45 tie -> building
     b, o = frac(0.4, 0.1, 0.2, 0.45, 0.0), frac(0.3, 0.48, 0.0, 0.45, 0.0)
-    train, score = compose_labels(b, o, make_cfg())
+    train, score = compose_labels(b, o, np.zeros_like(b), make_cfg())
     assert train.tolist() == [[255] * 5]
     assert score.tolist() == [[2, 3, 255, 2, 255]]
 
@@ -137,9 +137,16 @@ def _route(g):
     lake = {"type": "Feature", "properties": {"@osmId": "way/5", "natural": "water"},
             "geometry": {"type": "Polygon", "coordinates": [ring(0, 0, 4, 4)]}}
 
+    field = {"type": "Feature", "properties": {"@osmId": "way/6", "landuse": "farmland"},
+             "geometry": {"type": "Polygon", "coordinates": [ring(2, 2, 20, 20)]}}
+    meadow = {"type": "Feature", "properties": {"@osmId": "way/7", "landuse": "meadow"},
+              "geometry": {"type": "Polygon", "coordinates": [ring(0, 17, 2, 20)]}}
+
     def cb(request):
         filt = dict(p.split("=") for p in request.body.split("&"))["filter"]
-        if filt.startswith("building"):
+        if filt.startswith("landuse"):  # farmland: a big field over the building, road and infrastructure, plus meadow
+            feats = [field, meadow]
+        elif filt.startswith("building"):
             feats = [_building_in_grid(g)]
         elif filt.startswith("highway"):
             feats = [road]
@@ -215,8 +222,12 @@ def test_build_labels_writes_rasters_and_rebuilds_on_fingerprint_change():
     # pixels 14..16 (9); a second area polygon covers pixels 4..8 (25) but the building's 9 keep code 2: 9 + 16.
     # The lake (pixels 0..3) is OSM water but SCL says dry (0.0): the sources disagree, so it is left out.
     assert (lab == 3).sum() == 25 and lab[14:17, 14:17].min() == 3
-    assert set(np.unique(lab)) == {2, 3, 255} and (lab[:4, :4] == 255).all()
-    assert (lab[11:13] == 255).all() and set(np.unique(score[11:13])) <= {3, 255}
+    # the field (pixels 2..19) is agricultural everywhere the building, infrastructure, road and sick lake leave room;
+    # the meadow at rows 17..19, cols 0..1 never is
+    assert lab[18, 10] == 1 and lab[3, 10] == 1 and (lab[5:8, 5:8] == 2).all() and (lab[17:20, :2] == 255).all()
+    assert set(np.unique(lab)) == {1, 2, 3, 255} and (lab[:4, :4] == 255).all()
+    # the road straddles rows 11/12 with 0.3 of each pixel: below the threshold, so the farmland majority (0.7) wins there
+    assert set(np.unique(lab[11:13, 10:])) == {1} and set(np.unique(score[11:13, 10:])) == {1}
     assert np.allclose(frac[5:8, 5:8], 1) and frac.sum() == pytest.approx(9, abs=0.2)
 
     # same config: nothing is rebuilt, nothing fetched
@@ -313,17 +324,17 @@ def test_overlap_order_water_first_then_building_then_other_human_made():
     b, o = f32(1, 1, 0, 1, 0), f32(1, 0, 1, 1, 0)
     w = f32(1, 1, 0, 0, 0)                    # OSM water under the first two (e.g. a pier or a bridge)
     scl = f32(1, 1, 0, 0, 0)
-    train, score = compose_month(b, o, w, scl, cfg)
+    train, score = compose_month(b, o, f32(0, 0, 0, 0, 0), w, scl, cfg)
     assert train.tolist() == [[0, 0, 3, 2, 255]] and score.tolist() == [[0, 0, 3, 2, 255]]
     # a building on a pixel where the sources disagree about water is left out, not labelled building
-    train, _ = compose_month(f32(1), f32(0), f32(1), f32(0.0), cfg)
+    train, _ = compose_month(f32(1), f32(0), f32(0), f32(1), f32(0.0), cfg)
     assert train.tolist() == [[255]]
-    train, _ = compose_month(f32(1), f32(0), f32(0), f32(0.3), cfg)
+    train, _ = compose_month(f32(1), f32(0), f32(0), f32(0), f32(0.3), cfg)
     assert train.tolist() == [[255]]
 
 
 def test_scl_nan_leaves_pixel_out():
-    train, score = compose_month(f32(1), f32(0), f32(0), f32(np.nan), make_cfg())
+    train, score = compose_month(f32(1), f32(0), f32(0), f32(0), f32(np.nan), make_cfg())
     assert train.tolist() == [[255]] and score.tolist() == [[255]]
 
 
@@ -332,6 +343,8 @@ def test_scl_nan_leaves_pixel_out():
                                     {"osm": {"building": {"exclude_values": ["no"]}}},
                                     {"labels": {"building_min_fraction": 0.7}},
                                     {"labels": {"other_human_made_min_fraction": 0.7}},
+                                    {"labels": {"agricultural_min_fraction": 0.7}},
+                                    {"osm": {"agricultural": {"landuse": ["farmland", "orchard"]}}},
                                     {"labels": {"scl_water_min": 0.7}},
                                     {"labels": {"scl_not_water_max": 0.05}},
                                     {"osm": {"water": {"tags": {"natural": ["water"]}}}},
@@ -386,3 +399,45 @@ def test_rebuilt_land_mask_rebuilds_the_fractions():
     mt = local(osm_water_fraction_path("36RUV", 2021)).stat().st_mtime_ns
     assert build_labels("36RUV", cfg, months=[6], grid=g) == {6: "built"}
     assert local(osm_water_fraction_path("36RUV", 2021)).stat().st_mtime_ns != mt
+
+
+def test_agricultural_tags_are_config_and_exclude_meadow_grass_farmyard():
+    t = make_cfg().osm.agricultural
+    assert t.ohsome_filter() == ("landuse in (farmland, orchard, vineyard, greenhouse_horticulture, plant_nursery, "
+                                 "allotments) and geometry:polygon")
+    assert not {"meadow", "grass", "farmyard"} & set(t.landuse)
+    with pytest.raises(ValueError):
+        Config.model_validate({**make_cfg().model_dump(mode="json"), "osm": {"snapshot": "2021-07-01", "agricultural": {"landuse": []}}})
+
+
+def _feat(landuse, ring=((0, 0), (1, 0), (1, 1), (0, 1), (0, 0)), geom="Polygon"):
+    return {"type": "Feature", "properties": {"landuse": landuse},
+            "geometry": {"type": geom, "coordinates": [[list(p) for p in ring]]}}
+
+
+def test_orchards_are_agricultural_and_excluded_values_never_are():
+    from landcover_v3.labels import agricultural_geoms
+    feats = [_feat(v) for v in ("farmland", "orchard", "vineyard", "meadow", "grass", "farmyard", "residential")]
+    assert len(agricultural_geoms(feats, make_cfg(), "EPSG:4326")) == 3
+    # the same answer with meadow added to the config does count it: the tag list is what decides
+    cfg = Config.model_validate({**make_cfg().model_dump(mode="json"),
+                                 "osm": {"snapshot": "2021-07-01", "agricultural": {"landuse": ["orchard"]}}})
+    assert len(agricultural_geoms(feats, cfg, "EPSG:4326")) == 1
+    train, _ = compose_labels(frac(0, 0), frac(0, 0), frac(1, 0.2), make_cfg())
+    assert train.tolist() == [[1, 255]]
+
+
+def test_agricultural_is_last_in_the_overlap_order():
+    cfg = make_cfg()
+    # farmland covers everything; building, road keep their code; a road crossing 0.3 of a field leaves 0.7 farmland
+    train, score = compose_labels(frac(1, 0, 0, 0.3), frac(0, 1, 0.3, 0), frac(1, 1, 1, 1), cfg)
+    assert train.tolist() == [[2, 3, 1, 1]] and score.tolist() == [[2, 3, 1, 1]]
+    # building 0.4 leaves 0.6 farmland: agricultural. building 0.3 + road 0.3 leave 0.4: mixed, untrained, scored agricultural
+    train, score = compose_labels(frac(0.4, 0.3), frac(0, 0.3), frac(1, 1), cfg)
+    assert train.tolist() == [[1, 255]] and score.tolist() == [[1, 1]]
+    # farmland share is what is left after roads: road 0.6 -> road; road 0.45 leaves 0.55 -> farmland
+    train, _ = compose_labels(frac(0, 0), frac(0.6, 0.45), frac(1, 1), cfg)
+    assert train.tolist() == [[3, 1]]
+    # water still wins over farmland
+    train, _ = compose_month(frac(0), frac(0), frac(1), frac(1), frac(1), cfg)
+    assert train.tolist() == [[0]]

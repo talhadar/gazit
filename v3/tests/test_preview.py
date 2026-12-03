@@ -38,3 +38,13 @@ def test_overlay_colours_water_cyan_and_render_with_scl_panel(tmp_path):
     render_preview(np.zeros((8, 8, 3), np.float32), z, np.full((8, 8), 0, np.uint8), 2, p, ohm_fraction=z, ohm_code=3,
                    water_code=0, scl_share=z)
     assert p.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_overlay_colours_agricultural_green_and_renders_its_panel(tmp_path):
+    rgb = np.full((2, 2, 3), 0.5, np.float32)
+    label = np.array([[1, 2], [255, 255]], np.uint8)
+    out = overlay(rgb, label, 2, agri_code=1)
+    assert out[0, 0, 1] > out[0, 0, 0] and out[0, 1, 0] > out[0, 1, 1] and (out[1] == 0.5).all()
+    render_preview(rgb, np.zeros((2, 2), np.float32), label, 2, tmp_path / "p.png", ohm_fraction=np.zeros((2, 2), np.float32),
+                   agri_fraction=np.ones((2, 2), np.float32), agri_code=1)
+    assert (tmp_path / "p.png").stat().st_size > 0

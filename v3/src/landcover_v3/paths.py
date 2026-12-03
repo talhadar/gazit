@@ -34,6 +34,11 @@ def other_human_made_fraction_path(tile: str, year: int) -> Ref:
     return labels_dir(tile) / f"{tile}_{year}_other_human_made_fraction.tif"
 
 
+def agricultural_fraction_path(tile: str, year: int) -> Ref:
+    """float32 share of each pixel covered by farmland-type landuse polygons (before the overlap order is applied)."""
+    return labels_dir(tile) / f"{tile}_{year}_agricultural_fraction.tif"
+
+
 def osm_water_fraction_path(tile: str, year: int) -> Ref:
     """float32 share of each pixel that is OSM water: inland water polygons or sea (outside the land polygons)."""
     return labels_dir(tile) / f"{tile}_{year}_osm_water_fraction.tif"

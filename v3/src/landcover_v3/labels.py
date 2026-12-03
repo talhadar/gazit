@@ -1,17 +1,18 @@
-"""Label rasters from OSM (+ monthly SCL for water): water, building and other_human_made (the rest come later).
+"""Label rasters from OSM (+ monthly SCL for water): water, agricultural, building and other_human_made (``other`` comes later).
 
-Static per tile (OSM only, fingerprinted): ``building_fraction``, ``other_human_made_fraction`` and
+Static per tile (OSM only, fingerprinted): ``building_fraction``, ``other_human_made_fraction``, ``agricultural_fraction`` and
 ``osm_water_fraction`` (inland water polygons plus sea = outside the land polygons). Per tile-month the label
 raster combines them with that month's SCL water share (``water.py`` sidecar): water = OSM water AND SCL share >=
 ``scl_water_min``; not-water (free to carry the other classes) = not OSM water AND share <= ``scl_not_water_max``.
 Anything else (sources disagree, share in between, no valid observation) is ``nodata`` in both bands. Water comes
-first in the overlap order. Water is a label only; nothing here is applied at prediction time.
+first in the overlap order, agricultural last. Water is a label only; nothing here is applied at prediction time.
 
 Covered shares (on a ``supersample`` x ``supersample`` sub-pixel grid, overlaps counted once) are stored as
 ``building_fraction`` and ``other_human_made_fraction``. The label raster has two uint8 bands:
-``label`` (training) and ``label_score`` (scoring). Precedence: building > other_human_made, each needing its
-share >= its threshold. A pixel with some built cover but neither qualifying is *mixed*: ``nodata`` in the
-training band, and in the scoring band whichever of building / other_human_made / uncovered holds most of it
+``label`` (training) and ``label_score`` (scoring). Precedence: building > other_human_made > agricultural, each
+needing its share (agricultural: the farmland share left after the other two) >= its threshold, so roads and buildings
+inside farmland keep their own class. A pixel with some built cover but none qualifying is *mixed*: ``nodata`` in the
+training band, and in the scoring band whichever of building / other_human_made / agricultural / uncovered holds most of it
 (``nodata`` where uncovered wins, until the remaining classes exist). The label raster carries the
 fingerprint (month fingerprint: static one + that month's sidecar) and is written last.
 """
@@ -29,8 +30,8 @@ from shapely import STRtree
 
 from .config import Config
 from .land import land_polygons, sea_geoms
-from .osm import fetch_buildings, fetch_other_human_made, fetch_water
-from .paths import (building_fraction_path, label_path, osm_water_fraction_path, other_human_made_fraction_path,
+from .osm import fetch_agricultural, fetch_buildings, fetch_other_human_made, fetch_water
+from .paths import (agricultural_fraction_path, building_fraction_path, label_path, osm_water_fraction_path, other_human_made_fraction_path,
                     water_share_path)
 from .raster import Grid, project, stored_hash, tile_grid, write_cog
 
@@ -97,21 +98,38 @@ def other_human_made_geoms(osm: dict[str, list[dict]], cfg: Config, crs) -> list
     return out + project(areas, "EPSG:4326", crs)
 
 
-def compose_labels(building_frac: np.ndarray, ohm_frac: np.ndarray, cfg: Config) -> tuple[np.ndarray, np.ndarray]:
-    """(train, score) uint8 label bands from the two cover shares; see the module docstring."""
+def agricultural_geoms(feats: list[dict], cfg: Config, crs) -> list:
+    """Farmland polygons projected to ``crs``. Only polygons whose ``landuse`` is in the configured list count, whatever
+    else the answer holds (meadow, grass and farmyard never produce agricultural)."""
+    wanted = set(cfg.osm.agricultural.landuse)
+    keep = [shapely.geometry.shape(f["geometry"]) for f in feats
+            if f.get("geometry") and f["geometry"].get("type") in ("Polygon", "MultiPolygon")
+            and (f.get("properties") or {}).get("landuse") in wanted]
+    return project(keep, "EPSG:4326", crs)
+
+
+def compose_labels(building_frac: np.ndarray, ohm_frac: np.ndarray, agri_frac: np.ndarray,
+                   cfg: Config) -> tuple[np.ndarray, np.ndarray]:
+    """(train, score) uint8 label bands from the three cover shares; see the module docstring."""
     c, nd = cfg.classes.codes, cfg.classes.nodata
     b = building_frac
     o = np.minimum(ohm_frac, 1 - b)  # infrastructure under a building counts once, for the building
     is_b = b >= cfg.labels.building_min_fraction
     is_o = ~is_b & (o >= cfg.labels.other_human_made_min_fraction)
+    a = np.minimum(agri_frac, np.clip(1 - b - o, 0, 1))  # farmland under a road or building counts once, for that
+    is_a = ~is_b & ~is_o & (a >= cfg.labels.agricultural_min_fraction)
     train = np.full(building_frac.shape, nd, np.uint8)
     train[is_b] = c["building"]
     train[is_o] = c["other_human_made"]
-    rest = np.clip(1 - b - o, 0, 1)
-    mixed = ~is_b & ~is_o & ((b > 0) | (o > 0))
+    train[is_a] = c["agricultural"]
+    rest = np.clip(1 - b - o - a, 0, 1)
+    mixed = ~is_b & ~is_o & ~is_a & ((b > 0) | (o > 0))
+    top = np.maximum(np.maximum(b, o), a)
     score = train.copy()
-    score[mixed & (b >= o) & (b > rest)] = c["building"]
-    score[mixed & (o > b) & (o > rest)] = c["other_human_made"]
+    win = mixed & (top > rest)
+    score[win & (b == top)] = c["building"]
+    score[win & (b < top) & (o == top)] = c["other_human_made"]
+    score[win & (b < top) & (o < top)] = c["agricultural"]
     return train, score
 
 
@@ -127,10 +145,10 @@ def water_masks(osm_water_frac: np.ndarray, scl_share: np.ndarray, cfg: Config) 
     return is_water, is_dry
 
 
-def compose_month(building_frac: np.ndarray, ohm_frac: np.ndarray, osm_water_frac: np.ndarray,
+def compose_month(building_frac: np.ndarray, ohm_frac: np.ndarray, agri_frac: np.ndarray, osm_water_frac: np.ndarray,
                   scl_share: np.ndarray, cfg: Config) -> tuple[np.ndarray, np.ndarray]:
-    """(train, score) bands of one tile-month. Overlap order: water, then building, then other_human_made."""
-    train, score = compose_labels(building_frac, ohm_frac, cfg)
+    """(train, score) bands of one tile-month. Overlap order: water, building, other_human_made, then agricultural."""
+    train, score = compose_labels(building_frac, ohm_frac, agri_frac, cfg)
     is_water, is_dry = water_masks(osm_water_frac, scl_share, cfg)
     undecided = ~(is_water | is_dry)
     for band in (train, score):
@@ -161,12 +179,12 @@ def _read(ref, grid: Grid | None = None) -> np.ndarray:
 
 
 def build_fractions(tile: str, cfg: Config, grid: Grid, force: bool = False, session=None) -> bool:
-    """Write the three OSM fraction rasters unless they are current. True when (re)built.
+    """Write the four OSM fraction rasters unless they are current. True when (re)built.
     Raises OsmError / FileNotFoundError (land mask) before writing anything."""
     year = cfg.year
-    bld_p, ohm_p, wat_p = (building_fraction_path(tile, year), other_human_made_fraction_path(tile, year),
-                           osm_water_fraction_path(tile, year))
-    paths = (bld_p, ohm_p, wat_p)
+    bld_p, ohm_p, wat_p, agr_p = (building_fraction_path(tile, year), other_human_made_fraction_path(tile, year),
+                                  osm_water_fraction_path(tile, year), agricultural_fraction_path(tile, year))
+    paths = (bld_p, ohm_p, wat_p, agr_p)
     fp = static_fingerprint(cfg)
     if not force and all(p.exists() for p in paths) and all(stored_hash(p) == fp for p in paths):
         log.info("%s: OSM fractions exist (fingerprint %s), skipping", tile, fp)
@@ -175,21 +193,25 @@ def build_fractions(tile: str, cfg: Config, grid: Grid, force: bool = False, ses
     feats = fetch_buildings(cfg, tile, bbox, session=session)
     osm = fetch_other_human_made(cfg, tile, bbox, session=session)
     inland = fetch_water(cfg, tile, bbox, session=session)
+    farm = fetch_agricultural(cfg, tile, bbox, session=session)
     land = land_polygons(bbox)
     geoms = [shapely.geometry.shape(f["geometry"]) for f in feats if f.get("geometry")]
     b_frac = footprint_fraction(project(geoms, "EPSG:4326", grid.crs), grid, cfg.labels.supersample)
     o_geoms = other_human_made_geoms(osm, cfg, grid.crs)
     o_frac = footprint_fraction(o_geoms, grid, cfg.labels.supersample)
+    a_geoms = agricultural_geoms(farm, cfg, grid.crs)
+    a_frac = footprint_fraction(a_geoms, grid, cfg.labels.supersample)
     lakes = [shapely.geometry.shape(f["geometry"]) for f in inland
              if f.get("geometry") and f["geometry"].get("type") in ("Polygon", "MultiPolygon")]
     sea = sea_geoms(land, grid)
     w_frac = footprint_fraction(project(lakes, "EPSG:4326", grid.crs) + sea, grid, cfg.labels.supersample)
     tags = {"inputs_hash": fp, "osm_snapshot": cfg.osm.snapshot}
     write_cog(wat_p, w_frac, grid, ["osm_water_fraction"], dtype="float32", tags=tags)
+    write_cog(agr_p, a_frac, grid, ["agricultural_fraction"], dtype="float32", tags=tags)
     write_cog(ohm_p, o_frac, grid, ["other_human_made_fraction"], dtype="float32", tags=tags)
     write_cog(bld_p, b_frac, grid, ["building_fraction"], dtype="float32", tags=tags)  # written last
-    log.info("%s: %d footprints, %d infrastructure shapes, %d inland water polygons, %d land polygons; OSM water %.2f%% "
-             "of pixels (sea %s)", tile, len(geoms), len(o_geoms), len(lakes), len(land),
+    log.info("%s: %d footprints, %d infrastructure shapes, %d inland water polygons, %d farmland polygons, %d land polygons; OSM water %.2f%% "
+             "of pixels (sea %s)", tile, len(geoms), len(o_geoms), len(lakes), len(a_geoms), len(land),
              100 * float((w_frac >= cfg.labels.water_min_fraction).mean()), "yes" if sea else "no")
     return True
 
@@ -220,15 +242,15 @@ def build_labels(tile: str, cfg: Config, months: list[int] | None = None, grid: 
             continue
         if fracs is None:
             fracs = (_read(building_fraction_path(tile, year)), _read(other_human_made_fraction_path(tile, year)),
-                     _read(osm_water_fraction_path(tile, year)))
+                     _read(agricultural_fraction_path(tile, year)), _read(osm_water_fraction_path(tile, year)))
         scl = _read(sc, grid)
         train, score = compose_month(*fracs, scl, cfg)
         write_cog(out, np.stack([train, score]), grid, ["label", "label_score"], nodata=cfg.classes.nodata,
                   tags={"inputs_hash": mfp, "osm_snapshot": cfg.osm.snapshot,
                         "classes": ",".join(f"{k}={v}" for k, v in cfg.classes.codes.items())})
         c = cfg.classes.codes
-        log.info("%s %d-%02d: water %.2f%%, building %.2f%%, other_human_made %.2f%%, not trained on %.2f%% of pixels",
-                 tile, year, m, *(100 * float((train == c[k]).mean()) for k in ("water", "building", "other_human_made")),
+        log.info("%s %d-%02d: water %.2f%%, agricultural %.2f%%, building %.2f%%, other_human_made %.2f%%, not trained on %.2f%% of pixels",
+                 tile, year, m, *(100 * float((train == c[k]).mean()) for k in ("water", "agricultural", "building", "other_human_made")),
                  100 * float((train == cfg.classes.nodata).mean()))
         status[m] = "built"
     return status

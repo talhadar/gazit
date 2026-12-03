@@ -8,7 +8,7 @@ compositing, search/fetch, AOI, runs). It must not import `landcover_v2` or v1 m
 features, predict, evaluate); `v3/tests/test_import_boundary.py` enforces this. v3 files live under the `v3/` prefix
 of the `labels` kind (labels, OSM cache), so nothing of v1/v2 is touched.
 
-## Phase 1: water, building and other_human_made labels
+## Phase 1: water, agricultural, building and other_human_made labels
 
 ```bash
 v3/run.sh labels -c v3/configs/v3.yaml -t 36RUV -v                       # label raster for a tile
@@ -39,6 +39,19 @@ PYTHONPATH=v3/src uv run pytest v3/tests -q                              # tests
   `label_score` they carry the majority of building / other_human_made / uncovered; where uncovered wins they stay `255`
   until the remaining classes exist.
 - The preview (`--preview`) shows building in red, other_human_made in blue and both fraction rasters.
+
+### agricultural (code 1)
+
+- One more ohsome query per tile (`.../agricultural.json`): `landuse` polygons with a value in `osm.agricultural.landuse`
+  (farmland, orchard, vineyard, greenhouse_horticulture, plant_nursery, allotments). Orchards count as agricultural.
+  Meadow, grass and farmyard are not listed, and polygons with other values are dropped even if the answer holds them.
+- The tag list and `labels.agricultural_min_fraction` (0.5) are part of the label fingerprint.
+- `..._agricultural_fraction.tif`: farmland share per pixel. Agricultural is **last** in the overlap order
+  (water, building, other_human_made, agricultural): a pixel is agricultural when the farmland share left after building and
+  other_human_made take their part is >= the threshold, so roads, buildings and water inside a field keep their own class.
+  A road narrower than half a pixel inside a field leaves the pixel agricultural. Pixels that stay below every threshold but
+  hold built cover are mixed (untrained), as before; agricultural joins the majority vote of `label_score`.
+- The preview shows agricultural in green and the farmland fraction.
 
 ## SCL water share (sidecar rasters)
 
@@ -73,7 +86,7 @@ v3/run.sh labels -c v3/configs/v3.yaml -t 36RUV -m 1 7 -v     # needs the month'
   - water (0): `w >= labels.water_min_fraction` AND `s >= labels.scl_water_min` (0.5)
   - not-water, free to carry building / other_human_made: `w` below that AND `s <= labels.scl_not_water_max` (0.1)
   - everything else (OSM and SCL disagree, `s` between 0.1 and 0.5, or no valid SCL observation) is `255` in both bands.
-- Overlap order: water, building, other_human_made. Water is a label only: nothing applies it when predicting.
+- Overlap order: water, building, other_human_made, agricultural. Water is a label only: nothing applies it when predicting.
 - The thresholds are config values and in the label fingerprint. A month's raster also stores a hash of the static
   fingerprint and that month's sidecar `inputs_hash`, so a changed scene set rebuilds only that month. A month without a
   sidecar is skipped with a warning and the command exits 1.

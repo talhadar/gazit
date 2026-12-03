@@ -138,3 +138,9 @@ def fetch_water(cfg: Config, tile: str, bbox: Box, session=None,
                 sleep: Callable[[float], None] = time.sleep) -> list[dict]:
     """Inland water polygons (lon/lat GeoJSON features); sea comes from the land polygons, not from OSM tags."""
     return fetch_features(cfg, tile, bbox, "water", cfg.osm.water.ohsome_filter(), session, sleep)
+
+
+def fetch_agricultural(cfg: Config, tile: str, bbox: Box, session=None,
+                       sleep: Callable[[float], None] = time.sleep) -> list[dict]:
+    """Farmland-type landuse polygons (lon/lat GeoJSON features, with their tags)."""
+    return fetch_features(cfg, tile, bbox, "agricultural", cfg.osm.agricultural.ohsome_filter(), session, sleep, tags=True)

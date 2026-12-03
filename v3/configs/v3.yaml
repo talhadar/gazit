@@ -54,9 +54,12 @@ osm:
       water: ["*"]
       waterway: [riverbank]
       landuse: [reservoir, basin]
+  agricultural:                    # landuse values labelled agricultural; meadow, grass, farmyard are not listed
+    landuse: [farmland, orchard, vineyard, greenhouse_horticulture, plant_nursery, allotments]
 labels:
   building_min_fraction: 0.5       # footprint fraction >= this -> building
   other_human_made_min_fraction: 0.5  # roads/rail/infrastructure share >= this -> other_human_made (building wins)
+  agricultural_min_fraction: 0.5   # farmland share (after building / other_human_made take their part) -> agricultural
   water_min_fraction: 0.5          # OSM water (inland polygons or sea) share of a pixel to count as OSM water
   scl_water_min: 0.5               # water = OSM water AND monthly SCL water share >= this
   scl_not_water_max: 0.1           # not-water needs SCL share <= this; in between (or disagreement) -> not trained on
