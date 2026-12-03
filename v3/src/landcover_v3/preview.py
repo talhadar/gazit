@@ -8,16 +8,18 @@ from rasterio.windows import Window
 from landcover.paths import composite_path
 
 from .config import Config
-from .paths import building_fraction_path, label_path, other_human_made_fraction_path
+from .paths import building_fraction_path, label_path, other_human_made_fraction_path, water_share_path
 
 BUILDING_RGBA = (0.91, 0.25, 0.17, 0.75)
 OTHER_HUMAN_MADE_RGBA = (0.15, 0.45, 0.95, 0.75)
+WATER_RGBA = (0.0, 0.85, 0.85, 0.75)
 
 
-def overlay(rgb: np.ndarray, label: np.ndarray, building_code: int, ohm_code: int | None = None) -> np.ndarray:
-    """(H, W, 3) float image with building pixels blended in red and other_human_made in blue."""
+def overlay(rgb: np.ndarray, label: np.ndarray, building_code: int, ohm_code: int | None = None,
+            water_code: int | None = None) -> np.ndarray:
+    """(H, W, 3) float image with building pixels blended in red, other_human_made in blue and water in cyan."""
     out = rgb.copy()
-    for code, rgba in ((building_code, BUILDING_RGBA), (ohm_code, OTHER_HUMAN_MADE_RGBA)):
+    for code, rgba in ((building_code, BUILDING_RGBA), (ohm_code, OTHER_HUMAN_MADE_RGBA), (water_code, WATER_RGBA)):
         if code is None:
             continue
         m = label == code
@@ -26,22 +28,27 @@ def overlay(rgb: np.ndarray, label: np.ndarray, building_code: int, ohm_code: in
 
 
 def render_preview(rgb: np.ndarray, fraction: np.ndarray, label: np.ndarray, building_code: int, out, title: str = "",
-                   ohm_fraction: np.ndarray | None = None, ohm_code: int | None = None) -> None:
+                   ohm_fraction: np.ndarray | None = None, ohm_code: int | None = None,
+                   water_code: int | None = None, scl_share: np.ndarray | None = None) -> None:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    n = 3 if ohm_fraction is None else 4
+    n = (3 if ohm_fraction is None else 4) + (scl_share is not None)
     fig, ax = plt.subplots(1, n, figsize=(6 * n, 6.5), sharex=True, sharey=True)
     ax[0].imshow(rgb); ax[0].set_title(f"{title} imagery")
-    ax[1].imshow(overlay(rgb, label, building_code, ohm_code), interpolation="nearest")
-    ax[1].set_title("labels over imagery (red = building, blue = other human-made)")
+    ax[1].imshow(overlay(rgb, label, building_code, ohm_code, water_code), interpolation="nearest")
+    ax[1].set_title("labels over imagery (red = building, blue = other human-made, cyan = water)")
     im = ax[2].imshow(fraction, cmap="magma", vmin=0, vmax=1, interpolation="nearest"); ax[2].set_title("building footprint fraction")
     fig.colorbar(im, ax=ax[2], fraction=0.046)
     if ohm_fraction is not None:
         im = ax[3].imshow(ohm_fraction, cmap="viridis", vmin=0, vmax=1, interpolation="nearest")
         ax[3].set_title("roads / rail / infrastructure fraction")
         fig.colorbar(im, ax=ax[3], fraction=0.046)
+    if scl_share is not None:
+        im = ax[-1].imshow(scl_share, cmap="Blues", vmin=0, vmax=1, interpolation="nearest")
+        ax[-1].set_title("SCL water share of the month (blank: no valid observation)")
+        fig.colorbar(im, ax=ax[-1], fraction=0.046)
     for a in ax:
         a.axis("off")
     fig.tight_layout()
@@ -54,12 +61,16 @@ def preview_png(tile: str, cfg: Config, month: int, out, window: tuple[int, int,
     with composite_path(tile, cfg.year, month).read() as p, rasterio.open(p) as ds:
         rgb = ds.read([3, 2, 1], window=win).astype(np.float32)
     rgb = np.clip(np.moveaxis(rgb, 0, -1) / 3000, 0, 1) ** 0.8
-    with label_path(tile, cfg.year).read() as p, rasterio.open(p) as ds:
+    with label_path(tile, cfg.year, month).read() as p, rasterio.open(p) as ds:
         label = ds.read(1, window=win)
     with building_fraction_path(tile, cfg.year).read() as p, rasterio.open(p) as ds:
         fraction = ds.read(1, window=win)
     with other_human_made_fraction_path(tile, cfg.year).read() as p, rasterio.open(p) as ds:
         ohm = ds.read(1, window=win)
+    scl = None
+    if water_share_path(tile, cfg.year, month).exists():
+        with water_share_path(tile, cfg.year, month).read() as p, rasterio.open(p) as ds:
+            scl = ds.read(1, window=win)
     codes = cfg.classes.codes
     render_preview(rgb, fraction, label, codes["building"], out, f"{tile} {cfg.year}{month:02d}",
-                   ohm, codes["other_human_made"])
+                   ohm, codes["other_human_made"], codes["water"], scl)

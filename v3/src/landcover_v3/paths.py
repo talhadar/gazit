@@ -9,10 +9,10 @@ def labels_dir(tile: str) -> Ref:
     return artifact("labels", f"v3/{tile}")
 
 
-def label_path(tile: str, year: int) -> Ref:
-    """uint8, band 1 'label' (training), band 2 'label_score' (scoring); 255 = not trained on / not labelled yet.
-    Carries ``inputs_hash``."""
-    return labels_dir(tile) / f"{tile}_{year}_label.tif"
+def label_path(tile: str, year: int, month: int) -> Ref:
+    """Per tile-month: uint8, band 1 'label' (training), band 2 'label_score' (scoring); 255 = not trained on.
+    Carries ``inputs_hash`` (static label fingerprint + the month's SCL water-share sidecar)."""
+    return labels_dir(tile) / f"{tile}_{year}{month:02d}_label.tif"
 
 
 def building_fraction_path(tile: str, year: int) -> Ref:
@@ -32,6 +32,11 @@ def osm_buildings_path(snapshot: str, tile: str, filter_key: str) -> Ref:
 def other_human_made_fraction_path(tile: str, year: int) -> Ref:
     """float32 share of each pixel covered by buffered roads, rail and infrastructure polygons."""
     return labels_dir(tile) / f"{tile}_{year}_other_human_made_fraction.tif"
+
+
+def osm_water_fraction_path(tile: str, year: int) -> Ref:
+    """float32 share of each pixel that is OSM water: inland water polygons or sea (outside the land polygons)."""
+    return labels_dir(tile) / f"{tile}_{year}_osm_water_fraction.tif"
 
 
 def water_share_path(tile: str, year: int, month: int) -> Ref:

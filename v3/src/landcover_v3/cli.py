@@ -1,4 +1,4 @@
-"""landcover_v3 labels | water   (OSM labels for tiles; SCL water-share sidecars)."""
+"""landcover_v3 labels | water   (OSM + SCL label rasters per tile-month; SCL water-share sidecars)."""
 from __future__ import annotations
 
 import argparse
@@ -28,6 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("labels", help="Build OSM label rasters for tiles (and an optional preview PNG)")
     sp.add_argument("--config", "-c", type=Path, required=True)
     sp.add_argument("--tiles", "-t", nargs="+", type=_tile, metavar="TILE", help="default: training tiles")
+    sp.add_argument("--months", "-m", nargs="+", type=int, metavar="M", help="default: all 12 (each needs its SCL sidecar)")
     sp.add_argument("--force", action="store_true", help="rebuild even when the fingerprint matches")
     sp.add_argument("--preview", type=Path, metavar="PNG", help="write an imagery + labels picture (first tile)")
     sp.add_argument("--preview-month", type=int, default=6)
@@ -73,7 +74,12 @@ def main(argv: list[str] | None = None) -> int:
     failed = []
     for t in tiles:
         try:
-            build_labels(t, cfg, force=args.force)
+            status = build_labels(t, cfg, args.months, force=args.force)
+            log.info("%s: months %s", t, ", ".join(f"{m:02d} {v}" for m, v in status.items()))
+            if "no_sidecar" in status.values():
+                log.error("%s: SCL water share missing for months %s; run the 'water' command", t,
+                          [m for m, v in status.items() if v == "no_sidecar"])
+                failed.append(t)
         except (OsmError, FileNotFoundError) as e:
             log.error("%s: %s", t, e)
             failed.append(t)

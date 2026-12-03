@@ -28,3 +28,13 @@ def test_render_preview_with_other_human_made_panel(tmp_path):
     z = np.zeros((8, 8), np.float32)
     render_preview(np.zeros((8, 8, 3), np.float32), z, np.full((8, 8), 3, np.uint8), 2, p, ohm_fraction=z, ohm_code=3)
     assert p.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_overlay_colours_water_cyan_and_render_with_scl_panel(tmp_path):
+    out = overlay(np.zeros((1, 2, 3), np.float32), np.array([[0, 255]], np.uint8), 2, 3, 0)
+    assert out[0, 0, 1] > 0.5 and out[0, 0, 2] > 0.5 and out[0, 0, 0] == 0 and out[0, 1].sum() == 0
+    p = tmp_path / "p.png"
+    z = np.zeros((8, 8), np.float32)
+    render_preview(np.zeros((8, 8, 3), np.float32), z, np.full((8, 8), 0, np.uint8), 2, p, ohm_fraction=z, ohm_code=3,
+                   water_code=0, scl_share=z)
+    assert p.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"

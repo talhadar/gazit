@@ -6,6 +6,8 @@ from pathlib import Path
 
 import numpy as np
 import rasterio
+import shapely
+from pyproj import Transformer
 from rasterio.crs import CRS
 from rasterio.transform import Affine
 
@@ -53,3 +55,13 @@ def write_cog(ref: Ref, arr: np.ndarray, grid: Grid, names: list[str], dtype: st
 def stored_hash(ref: Ref) -> str | None:
     with ref.read() as p, rasterio.open(p) as ds:
         return ds.tags().get("inputs_hash")
+
+
+def project(geoms: list, src_crs, dst_crs) -> list:
+    tr = Transformer.from_crs(src_crs, dst_crs, always_xy=True)
+
+    def fn(xy):
+        x, y = tr.transform(xy[:, 0], xy[:, 1])
+        return np.column_stack([x, y])
+
+    return list(shapely.transform(np.array(geoms, dtype=object), fn))

@@ -113,6 +113,15 @@ class OtherHumanMadeTags(_Strict):
         return f"{f} and not {_any_of(self.area_exclude)}" if self.area_exclude else f
 
 
+class WaterTags(_Strict):
+    """Inland water polygons. Sea is not tagged: it is the area outside the project's OSM land polygons."""
+    tags: dict[str, list[str]] = {"natural": ["water"], "water": ["*"], "waterway": ["riverbank"],
+                                  "landuse": ["reservoir", "basin"]}
+
+    def ohsome_filter(self) -> str:
+        return f"{_any_of(self.tags)} and geometry:polygon"
+
+
 class Osm(_Strict):
     snapshot: str
     api_url: str = "https://api.ohsome.org/v1/elements/geometry"
@@ -123,6 +132,7 @@ class Osm(_Strict):
     max_features_per_box: int = 200_000
     building: BuildingTags = BuildingTags()
     other_human_made: OtherHumanMadeTags = OtherHumanMadeTags()
+    water: WaterTags = WaterTags()
 
     @field_validator("snapshot")
     @classmethod
@@ -142,9 +152,16 @@ class LabelRules(_Strict):
     building_min_fraction: float = 0.5
     other_human_made_min_fraction: float = 0.5
     supersample: int = 4
+    water_min_fraction: float = 0.5      # OSM water (inland or sea) share of a pixel for OSM to say "water"
+    scl_water_min: float = 0.5           # monthly SCL water share >= this confirms OSM water
+    scl_not_water_max: float = 0.1       # SCL water share <= this is needed to call a pixel not-water
 
     @model_validator(mode="after")
     def _check(self) -> "LabelRules":
+        if not 0 < self.water_min_fraction <= 1:
+            raise ValueError("water_min_fraction must be in (0, 1]")
+        if not 0 <= self.scl_not_water_max < self.scl_water_min <= 1:
+            raise ValueError("need 0 <= scl_not_water_max < scl_water_min <= 1")
         if not 0 < self.building_min_fraction <= 1:
             raise ValueError("building_min_fraction must be in (0, 1]")
         if not 0 < self.other_human_made_min_fraction <= 1:
@@ -197,7 +214,7 @@ class Config(_Strict):
     water: Water = Water()
 
     def label_fingerprint(self) -> str:
-        """Hash of everything that shapes the label rasters: class codes, OSM snapshot and tags, thresholds.
+        """Hash of everything that shapes the label rasters (incl. the SCL water thresholds): class codes, OSM snapshot and tags, thresholds.
         The API URL, timeouts, retries and box splitting only change how data is fetched, not what it is."""
         osm = self.osm.model_dump(mode="json", exclude={"api_url", "timeout_s", "retries", "split",
                                                          "max_depth", "max_features_per_box"})

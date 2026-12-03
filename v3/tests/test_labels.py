@@ -10,11 +10,11 @@ from rasterio.transform import from_origin
 from shapely.geometry import box
 
 from landcover_v3.config import Config
-from landcover_v3.labels import (build_labels, buffer_lines, compose_labels, footprint_fraction,
-                                 other_human_made_geoms)
+from landcover_v3.labels import (build_labels, buffer_lines, compose_labels, compose_month, footprint_fraction,
+                                 other_human_made_geoms, static_fingerprint, water_masks)
 from landcover_v3.osm import OsmError
-from landcover_v3.paths import building_fraction_path, label_path
-from landcover_v3.raster import Grid
+from landcover_v3.paths import building_fraction_path, label_path, osm_water_fraction_path, water_share_path
+from landcover_v3.raster import Grid, write_cog
 from conftest import URL, collection, local, make_cfg
 
 CRS_UTM = CRS.from_epsg(32636)
@@ -134,12 +134,17 @@ def _route(g):
     over = {"type": "Feature", "properties": {"@osmId": "way/4"},  # covers the building and more
             "geometry": {"type": "Polygon", "coordinates": [ring(4, 4, 9, 9)]}}
 
+    lake = {"type": "Feature", "properties": {"@osmId": "way/5", "natural": "water"},
+            "geometry": {"type": "Polygon", "coordinates": [ring(0, 0, 4, 4)]}}
+
     def cb(request):
         filt = dict(p.split("=") for p in request.body.split("&"))["filter"]
         if filt.startswith("building"):
             feats = [_building_in_grid(g)]
         elif filt.startswith("highway"):
             feats = [road]
+        elif "natural" in filt:
+            feats = [lake]
         elif filt.startswith("%28landuse") or "geometry%3Apolygon" in filt:
             feats = [area, over]
         else:
@@ -162,31 +167,164 @@ def _building_in_grid(g):
             "geometry": {"type": "Polygon", "coordinates": [[list(p) for p in ring]]}}
 
 
+def _land(*boxes, cover=(30.0, 10.0, 40.0, 40.0)):
+    """Publish a tiny land mask (parquet of land boxes) to the ``land`` kind."""
+    import duckdb
+    from landcover.paths import land_mask_extent_path, land_mask_path
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t (wkb BLOB, minx DOUBLE, miny DOUBLE, maxx DOUBLE, maxy DOUBLE)")
+    for b in boxes:
+        con.execute("INSERT INTO t VALUES (?, ?, ?, ?, ?)", [box(*b).wkb, *b])
+    with land_mask_path().write() as staged:
+        con.execute(f"COPY t TO '{staged}' (FORMAT parquet)")
+    land_mask_extent_path().write_json({"bbox": list(cover)})
+
+
+def _land_cols(g, c0, c1):
+    """Land covering tile columns c0..c1 (all rows, with a margin): lon/lat box."""
+    return (_lonlat(g, c0, 0)[0], 31.0, _lonlat(g, c1, 0)[0], 32.0)
+
+
+def _sidecar(g, month, share, tile="36RUV", year=2021, fp="scene-set-1"):
+    """An SCL water-share sidecar: ``share`` is a scalar or an (H, W) array."""
+    arr = np.broadcast_to(np.asarray(share, np.float32), g.shape).copy()
+    write_cog(water_share_path(tile, year, month), arr, g, ["water_share"], dtype="float32", tags={"inputs_hash": fp})
+
+
+def _lab(tile, month, band=1):
+    with rasterio.open(local(label_path(tile, 2021, month))) as ds:
+        return ds.read(band)
+
+
 @responses.activate
 def test_build_labels_writes_rasters_and_rebuilds_on_fingerprint_change():
     g = _geo_grid()
     _route(g)
+    _land(_land_cols(g, -5, 25))
+    _sidecar(g, 6, 0.0)
     cfg = make_cfg()
-    frac_p, lab_p = build_labels("36RUV", cfg, grid=g, session=requests.Session())
-    with rasterio.open(local(lab_p)) as ds:
+    assert build_labels("36RUV", cfg, months=[6], grid=g, session=requests.Session()) == {6: "built"}
+    with rasterio.open(local(label_path("36RUV", 2021, 6))) as ds:
         lab, score = ds.read(1), ds.read(2)
-        assert ds.tags()["inputs_hash"] == cfg.label_fingerprint()
-        assert ds.descriptions == ("label", "label_score")
-    with rasterio.open(local(frac_p)) as ds:
+        assert ds.tags()["inputs_hash"] and ds.descriptions == ("label", "label_score")
+    with rasterio.open(local(building_fraction_path("36RUV", 2021))) as ds:
         frac = ds.read(1)
+        assert ds.tags()["inputs_hash"] == static_fingerprint(cfg)
     assert lab[5:8, 5:8].min() == 2 and (lab == 2).sum() == 9
     # the road along row 12 (6 m service road, half a pixel wide) is mixed: untrained; the area polygon covers
-    # pixels 14..16 (9); a second area polygon covers pixels 4..8 (25) but the building's 9 keep code 2: 9 + 16
+    # pixels 14..16 (9); a second area polygon covers pixels 4..8 (25) but the building's 9 keep code 2: 9 + 16.
+    # The lake (pixels 0..3) is OSM water but SCL says dry (0.0): the sources disagree, so it is left out.
     assert (lab == 3).sum() == 25 and lab[14:17, 14:17].min() == 3
-    assert set(np.unique(lab)) == {2, 3, 255}
+    assert set(np.unique(lab)) == {2, 3, 255} and (lab[:4, :4] == 255).all()
     assert (lab[11:13] == 255).all() and set(np.unique(score[11:13])) <= {3, 255}
     assert np.allclose(frac[5:8, 5:8], 1) and frac.sum() == pytest.approx(9, abs=0.2)
 
     # same config: nothing is rebuilt, nothing fetched
     n = len(responses.calls)
-    mtime = local(lab_p).stat().st_mtime_ns
-    build_labels("36RUV", cfg, grid=g)
-    assert len(responses.calls) == n and local(lab_p).stat().st_mtime_ns == mtime
+    mtime = local(label_path("36RUV", 2021, 6)).stat().st_mtime_ns
+    assert build_labels("36RUV", cfg, months=[6], grid=g) == {6: "skipped"}
+    assert len(responses.calls) == n and local(label_path("36RUV", 2021, 6)).stat().st_mtime_ns == mtime
+
+
+@responses.activate
+def test_water_differs_between_months_where_scl_does_and_sea_comes_from_land_polygons():
+    g = _geo_grid()
+    _route(g)
+    _land(_land_cols(g, -5, 10))            # land: columns < 10; columns 10..19 are sea
+    wet = np.zeros(g.shape, np.float32)
+    wet[:, 10:] = 1.0                       # the sea shows as water in SCL
+    wet[:4, :4] = 1.0                       # so does the (intermittent) reservoir
+    _sidecar(g, 1, wet)                     # wet month
+    _sidecar(g, 7, 0.0)                     # dry month: reservoir empty, sea still sea in OSM but SCL says no water
+    _sidecar(g, 8, np.where(wet > 0, 0.3, 0.0))   # in between: neither water nor not-water
+    cfg = make_cfg()
+    assert build_labels("36RUV", cfg, months=[1, 7, 8], grid=g) == {1: "built", 7: "built", 8: "built"}
+    w1, w7, w8 = (_lab("36RUV", m) for m in (1, 7, 8))
+    assert (w1[:, 10:] == 0).all()          # coastal: sea labelled water from the land polygons
+    assert (w1[:4, :4] == 0).all() and (w1 == 0).sum() == 200 + 16
+    assert (w7 == 0).sum() == 0 and (w7[:, 10:] == 255).all() and (w7[:4, :4] == 255).all()   # left out, not "other"
+    assert (w8 == 0).sum() == 0 and (w8[:, 10:] == 255).all()
+    assert w1[5:8, 5:8].min() == 2 and w7[5:8, 5:8].min() == 2     # land features unaffected
+    with rasterio.open(local(osm_water_fraction_path("36RUV", 2021))) as ds:
+        wf = ds.read(1)
+    assert wf[:, 10:].min() == 1 and wf[:4, :4].min() == 1 and wf[5:, :10].max() == 0
+
+
+@responses.activate
+def test_missing_sidecar_month_is_reported_and_one_month_rebuilds_alone():
+    g = _geo_grid()
+    _route(g)
+    _land(_land_cols(g, -5, 25))
+    _sidecar(g, 3, 0.0)
+    cfg = make_cfg()
+    assert build_labels("36RUV", cfg, months=[3, 4], grid=g) == {3: "built", 4: "no_sidecar"}
+    assert not label_path("36RUV", 2021, 4).exists()
+    m3 = local(label_path("36RUV", 2021, 3)).stat().st_mtime_ns
+    _sidecar(g, 4, 0.0)
+    assert build_labels("36RUV", cfg, months=[3, 4], grid=g) == {3: "skipped", 4: "built"}
+    _sidecar(g, 4, 0.0, fp="scene-set-2")       # that month's scenes changed
+    assert build_labels("36RUV", cfg, months=[3, 4], grid=g) == {3: "skipped", 4: "built"}
+    assert local(label_path("36RUV", 2021, 3)).stat().st_mtime_ns == m3
+
+
+@responses.activate
+def test_tile_outside_land_mask_coverage_refuses_to_label_sea():
+    g = _geo_grid()
+    _route(g)
+    _land(_land_cols(g, -5, 25), cover=(10.0, 10.0, 20.0, 20.0))
+    _sidecar(g, 6, 0.0)
+    with pytest.raises(FileNotFoundError, match="land mask"):
+        build_labels("36RUV", make_cfg(), months=[6], grid=g)
+    assert not label_path("36RUV", 2021, 6).exists()
+
+
+def f32(*v):
+    return np.array([v], np.float32)
+
+
+def test_water_agreement_disagreement_and_thresholds():
+    cfg = make_cfg()
+    nan = np.nan
+    #           osm water share:  1     1     1     1    0.4    0     0     0     0     1
+    #           scl share:        0.9   0.5   0.3   0.0  0.9    0.0   0.1   0.2   nan   nan
+    osm = f32(1, 1, 1, 1, 0.4, 0, 0, 0, 0, 1)
+    scl = f32(0.9, 0.5, 0.3, 0.0, 0.9, 0.0, 0.1, 0.2, nan, nan)
+    water, dry = water_masks(osm, scl, cfg)
+    assert water.tolist() == [[True, True, False, False, False, False, False, False, False, False]]
+    assert dry.tolist() == [[False, False, False, False, False, True, True, False, False, False]]
+    assert not (water & dry).any()
+
+
+def test_scl_thresholds_are_config_and_in_the_fingerprint():
+    base = make_cfg()
+    data = base.model_dump(mode="json")
+    for k, v in (("scl_water_min", 0.6), ("scl_not_water_max", 0.2), ("water_min_fraction", 0.7)):
+        other = Config.model_validate({**data, "labels": {**data["labels"], k: v}})
+        assert other.label_fingerprint() != base.label_fingerprint(), k
+    strict = Config.model_validate({**data, "labels": {**data["labels"], "scl_water_min": 0.8}})
+    w, _ = water_masks(f32(1), f32(0.6), strict)
+    assert not w.any() and water_masks(f32(1), f32(0.6), base)[0].all()
+    with pytest.raises(ValueError):
+        Config.model_validate({**data, "labels": {**data["labels"], "scl_not_water_max": 0.5}})  # not below scl_water_min
+
+
+def test_overlap_order_water_first_then_building_then_other_human_made():
+    cfg = make_cfg()
+    b, o = f32(1, 1, 0, 1, 0), f32(1, 0, 1, 1, 0)
+    w = f32(1, 1, 0, 0, 0)                    # OSM water under the first two (e.g. a pier or a bridge)
+    scl = f32(1, 1, 0, 0, 0)
+    train, score = compose_month(b, o, w, scl, cfg)
+    assert train.tolist() == [[0, 0, 3, 2, 255]] and score.tolist() == [[0, 0, 3, 2, 255]]
+    # a building on a pixel where the sources disagree about water is left out, not labelled building
+    train, _ = compose_month(f32(1), f32(0), f32(1), f32(0.0), cfg)
+    assert train.tolist() == [[255]]
+    train, _ = compose_month(f32(1), f32(0), f32(0), f32(0.3), cfg)
+    assert train.tolist() == [[255]]
+
+
+def test_scl_nan_leaves_pixel_out():
+    train, score = compose_month(f32(1), f32(0), f32(0), f32(np.nan), make_cfg())
+    assert train.tolist() == [[255]] and score.tolist() == [[255]]
 
 
 @responses.activate
@@ -194,6 +332,9 @@ def test_build_labels_writes_rasters_and_rebuilds_on_fingerprint_change():
                                     {"osm": {"building": {"exclude_values": ["no"]}}},
                                     {"labels": {"building_min_fraction": 0.7}},
                                     {"labels": {"other_human_made_min_fraction": 0.7}},
+                                    {"labels": {"scl_water_min": 0.7}},
+                                    {"labels": {"scl_not_water_max": 0.05}},
+                                    {"osm": {"water": {"tags": {"natural": ["water"]}}}},
                                     {"osm": {"other_human_made": {"rail_width": 8}}},
                                     {"osm": {"other_human_made": {"road_widths": {"motorway": 20}}}},
                                     {"osm": {"other_human_made": {"area_exclude": {"landuse": ["residential"]}}}},
@@ -201,19 +342,20 @@ def test_build_labels_writes_rasters_and_rebuilds_on_fingerprint_change():
 def test_fingerprint_changes_trigger_a_rebuild(change):
     g = _geo_grid()
     _route(g)
+    _land(_land_cols(g, -5, 25))
+    _sidecar(g, 6, 0.0)
     base = make_cfg()
-    build_labels("36RUV", base, grid=g)
+    build_labels("36RUV", base, months=[6], grid=g)
     data = base.model_dump(mode="json")
     for sec, upd in change.items():
         for k, v in upd.items():
             data[sec][k] = {**data[sec][k], **v} if isinstance(v, dict) and k in data[sec] else v
     other = Config.model_validate(data)
     assert other.label_fingerprint() != base.label_fingerprint()
-    mtime = local(label_path("36RUV", 2021)).stat().st_mtime_ns
-    build_labels("36RUV", other, grid=g)
-    assert local(label_path("36RUV", 2021)).stat().st_mtime_ns != mtime
-    with rasterio.open(local(label_path("36RUV", 2021))) as ds:
-        assert ds.tags()["inputs_hash"] == other.label_fingerprint()
+    lp = local(label_path("36RUV", 2021, 6))
+    mtime = lp.stat().st_mtime_ns
+    assert build_labels("36RUV", other, months=[6], grid=g) == {6: "built"}
+    assert lp.stat().st_mtime_ns != mtime
 
 
 def test_unchanged_by_fetch_settings():
@@ -224,6 +366,23 @@ def test_unchanged_by_fetch_settings():
 @responses.activate
 def test_unreachable_api_writes_no_label_raster():
     responses.post(URL, body=requests.ConnectionError("down"))
+    g = _geo_grid()
+    _land(_land_cols(g, -5, 25))
+    _sidecar(g, 6, 0.0)
     with pytest.raises(OsmError):
-        build_labels("36RUV", make_cfg(), grid=_geo_grid())
-    assert not label_path("36RUV", 2021).exists() and not building_fraction_path("36RUV", 2021).exists()
+        build_labels("36RUV", make_cfg(), months=[6], grid=g)
+    assert not label_path("36RUV", 2021, 6).exists() and not building_fraction_path("36RUV", 2021).exists()
+
+
+@responses.activate
+def test_rebuilt_land_mask_rebuilds_the_fractions():
+    g = _geo_grid()
+    _route(g)
+    _land(_land_cols(g, -5, 25))
+    _sidecar(g, 6, 0.0)
+    cfg = make_cfg()
+    build_labels("36RUV", cfg, months=[6], grid=g)
+    _land(_land_cols(g, -5, 25), cover=(29.0, 10.0, 40.0, 40.0))
+    mt = local(osm_water_fraction_path("36RUV", 2021)).stat().st_mtime_ns
+    assert build_labels("36RUV", cfg, months=[6], grid=g) == {6: "built"}
+    assert local(osm_water_fraction_path("36RUV", 2021)).stat().st_mtime_ns != mt

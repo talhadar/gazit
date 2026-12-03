@@ -8,7 +8,7 @@ compositing, search/fetch, AOI, runs). It must not import `landcover_v2` or v1 m
 features, predict, evaluate); `v3/tests/test_import_boundary.py` enforces this. v3 files live under the `v3/` prefix
 of the `labels` kind (labels, OSM cache), so nothing of v1/v2 is touched.
 
-## Phase 1: building and other_human_made labels
+## Phase 1: water, building and other_human_made labels
 
 ```bash
 v3/run.sh labels -c v3/configs/v3.yaml -t 36RUV -v                       # label raster for a tile
@@ -21,7 +21,7 @@ PYTHONPATH=v3/src uv run pytest v3/tests -q                              # tests
   API calls. A box that times out or is too dense is quartered (`osm.max_depth`) and stitched by OSM id.
   An unreachable API or a truncated/error answer raises `OsmError`; no cache and no label raster is written.
 - `labels/v3/<tile>/<tile>_<year>_building_fraction.tif`: share of each pixel covered by footprints (4x4 sub-pixels).
-  `..._label.tif`: `2` where fraction >= `labels.building_min_fraction`, else `255` (the other classes come later).
+  Label rasters are **per tile-month** (see Water below).
 - The label raster stores the label fingerprint (`inputs_hash` tag): class codes, OSM snapshot and tag filter, thresholds.
   A change rebuilds it; fetch settings (URL, timeouts, splitting) do not.
 
@@ -57,3 +57,25 @@ v3/run.sh water -c v3/configs/v3.yaml -t 36RXV -m 1 7 --force  # restrict / reco
   current / no-scenes / failed tile-months, and a rerun resumes.
 - Backfill plan: all months of `year` for train + holdout tiles, plus `water.extra` months (Gaza 36RXV 2022-01, 2022-07) and
   their lag months (`water.lags` 3/6/9 seasonal, 12 yearly).
+
+## Water labels (code 0), per tile-month
+
+```bash
+v3/run.sh labels -c v3/configs/v3.yaml -t 36RUV -m 1 7 -v     # needs the month's SCL sidecar (run `water` first)
+```
+
+- `labels/v3/<tile>/<tile>_<year><MM>_label.tif` (bands `label`, `label_score`): one per month. The OSM-only fractions
+  (`building_fraction`, `other_human_made_fraction`, `osm_water_fraction`) are per tile and computed once.
+- OSM water = inland polygons (`osm.water.tags`: `natural=water`, `water=*`, `waterway=riverbank`, `landuse=reservoir|basin`;
+  ohsome query cached as `water.json`) **or sea** = the tile minus the land polygons in `land/land.parquet`
+  (`scripts/build_land_mask.py`). A tile not inside the mask's coverage fails rather than guessing sea.
+- Per month, with `s` = SCL water share of the month's sidecar and `w` = OSM water share of the pixel:
+  - water (0): `w >= labels.water_min_fraction` AND `s >= labels.scl_water_min` (0.5)
+  - not-water, free to carry building / other_human_made: `w` below that AND `s <= labels.scl_not_water_max` (0.1)
+  - everything else (OSM and SCL disagree, `s` between 0.1 and 0.5, or no valid SCL observation) is `255` in both bands.
+- Overlap order: water, building, other_human_made. Water is a label only: nothing applies it when predicting.
+- The thresholds are config values and in the label fingerprint. A month's raster also stores a hash of the static
+  fingerprint and that month's sidecar `inputs_hash`, so a changed scene set rebuilds only that month. A month without a
+  sidecar is skipped with a warning and the command exits 1.
+- `--preview` takes `--preview-month`: cyan = water, plus the SCL share panel. Compare a wet and a dry month of a
+  reservoir or wadi to see it leave training.

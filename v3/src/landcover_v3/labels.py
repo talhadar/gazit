@@ -1,4 +1,11 @@
-"""Label raster for one tile from OSM: building and other_human_made (the other classes come in later phases).
+"""Label rasters from OSM (+ monthly SCL for water): water, building and other_human_made (the rest come later).
+
+Static per tile (OSM only, fingerprinted): ``building_fraction``, ``other_human_made_fraction`` and
+``osm_water_fraction`` (inland water polygons plus sea = outside the land polygons). Per tile-month the label
+raster combines them with that month's SCL water share (``water.py`` sidecar): water = OSM water AND SCL share >=
+``scl_water_min``; not-water (free to carry the other classes) = not OSM water AND share <= ``scl_not_water_max``.
+Anything else (sources disagree, share in between, no valid observation) is ``nodata`` in both bands. Water comes
+first in the overlap order. Water is a label only; nothing here is applied at prediction time.
 
 Covered shares (on a ``supersample`` x ``supersample`` sub-pixel grid, overlaps counted once) are stored as
 ``building_fraction`` and ``other_human_made_fraction``. The label raster has two uint8 bands:
@@ -6,38 +13,30 @@ Covered shares (on a ``supersample`` x ``supersample`` sub-pixel grid, overlaps 
 share >= its threshold. A pixel with some built cover but neither qualifying is *mixed*: ``nodata`` in the
 training band, and in the scoring band whichever of building / other_human_made / uncovered holds most of it
 (``nodata`` where uncovered wins, until the remaining classes exist). The label raster carries the
-fingerprint and is written last.
+fingerprint (month fingerprint: static one + that month's sidecar) and is written last.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 
 import numpy as np
 import shapely
-from pyproj import Transformer
 from rasterio.features import rasterize
 from rasterio.transform import Affine
 from rasterio.warp import transform_bounds
 from shapely import STRtree
 
 from .config import Config
-from .osm import fetch_buildings, fetch_other_human_made
-from .paths import building_fraction_path, label_path, other_human_made_fraction_path
-from .raster import Grid, stored_hash, tile_grid, write_cog
+from .land import land_polygons, sea_geoms
+from .osm import fetch_buildings, fetch_other_human_made, fetch_water
+from .paths import (building_fraction_path, label_path, osm_water_fraction_path, other_human_made_fraction_path,
+                    water_share_path)
+from .raster import Grid, project, stored_hash, tile_grid, write_cog
 
 log = logging.getLogger("landcover_v3.labels")
 
 BLOCK_ROWS = 256
-
-
-def project(geoms: list, src_crs, dst_crs) -> list:
-    tr = Transformer.from_crs(src_crs, dst_crs, always_xy=True)
-
-    def fn(xy):
-        x, y = tr.transform(xy[:, 0], xy[:, 1])
-        return np.column_stack([x, y])
-
-    return list(shapely.transform(np.array(geoms, dtype=object), fn))
 
 
 def footprint_fraction(geoms: list, grid: Grid, supersample: int = 4, block_rows: int = BLOCK_ROWS) -> np.ndarray:
@@ -116,36 +115,120 @@ def compose_labels(building_frac: np.ndarray, ohm_frac: np.ndarray, cfg: Config)
     return train, score
 
 
-def build_labels(tile: str, cfg: Config, grid: Grid | None = None, force: bool = False, session=None):
-    """Write the fraction and label rasters of a tile; returns (building fraction, label) refs.
+def water_masks(osm_water_frac: np.ndarray, scl_share: np.ndarray, cfg: Config) -> tuple[np.ndarray, np.ndarray]:
+    """(is_water, is_not_water) for one month. Pixels in neither are left out of training: OSM and SCL disagree, SCL
+    lies between the two thresholds, or SCL has no valid observation (NaN)."""
+    r = cfg.labels
+    osm_water = osm_water_frac >= r.water_min_fraction
+    known = np.isfinite(scl_share)
+    with np.errstate(invalid="ignore"):
+        is_water = osm_water & known & (scl_share >= r.scl_water_min)
+        is_dry = ~osm_water & known & (scl_share <= r.scl_not_water_max)
+    return is_water, is_dry
 
-    Idempotent: skipped when the stored fingerprint matches (snapshot, tags, widths, thresholds, class codes);
-    rebuilt otherwise or with ``force``. Raises OsmError before writing anything if OSM data is incomplete.
-    """
+
+def compose_month(building_frac: np.ndarray, ohm_frac: np.ndarray, osm_water_frac: np.ndarray,
+                  scl_share: np.ndarray, cfg: Config) -> tuple[np.ndarray, np.ndarray]:
+    """(train, score) bands of one tile-month. Overlap order: water, then building, then other_human_made."""
+    train, score = compose_labels(building_frac, ohm_frac, cfg)
+    is_water, is_dry = water_masks(osm_water_frac, scl_share, cfg)
+    undecided = ~(is_water | is_dry)
+    for band in (train, score):
+        band[undecided] = cfg.classes.nodata
+        band[is_water] = cfg.classes.codes["water"]
+    return train, score
+
+
+def static_fingerprint(cfg: Config) -> str:
+    """Label fingerprint plus the extent of the land mask (sea comes from it): a rebuilt mask rebuilds the fractions."""
+    from landcover.paths import land_mask_extent_path
+    ext = land_mask_extent_path()
+    box = ext.read_json()["bbox"] if ext.exists() else None
+    return hashlib.sha256(f"{cfg.label_fingerprint()}:{box}".encode()).hexdigest()[:16]
+
+
+def month_fingerprint(static_fp: str, sidecar_hash: str | None) -> str:
+    """A month's labels depend on the static fingerprint and on that month's SCL sidecar (its scenes and settings)."""
+    return hashlib.sha256(f"{static_fp}:{sidecar_hash}".encode()).hexdigest()[:16]
+
+
+def _read(ref, grid: Grid | None = None) -> np.ndarray:
+    import rasterio
+    with ref.read() as p, rasterio.open(p) as ds:
+        if grid is not None and (ds.shape != grid.shape or ds.transform != grid.transform):
+            raise ValueError(f"{ref} is not on the tile grid")
+        return ds.read(1)
+
+
+def build_fractions(tile: str, cfg: Config, grid: Grid, force: bool = False, session=None) -> bool:
+    """Write the three OSM fraction rasters unless they are current. True when (re)built.
+    Raises OsmError / FileNotFoundError (land mask) before writing anything."""
     year = cfg.year
-    frac_p, ohm_p, lab_p = (building_fraction_path(tile, year), other_human_made_fraction_path(tile, year),
-                            label_path(tile, year))
-    fp = cfg.label_fingerprint()
-    if not force and frac_p.exists() and ohm_p.exists() and lab_p.exists() and stored_hash(lab_p) == fp:
-        log.info("%s: labels exist (fingerprint %s), skipping", tile, fp)
-        return frac_p, lab_p
-    grid = grid or tile_grid(tile, year)
+    bld_p, ohm_p, wat_p = (building_fraction_path(tile, year), other_human_made_fraction_path(tile, year),
+                           osm_water_fraction_path(tile, year))
+    paths = (bld_p, ohm_p, wat_p)
+    fp = static_fingerprint(cfg)
+    if not force and all(p.exists() for p in paths) and all(stored_hash(p) == fp for p in paths):
+        log.info("%s: OSM fractions exist (fingerprint %s), skipping", tile, fp)
+        return False
     bbox = transform_bounds(grid.crs, "EPSG:4326", *grid.bounds)
     feats = fetch_buildings(cfg, tile, bbox, session=session)
     osm = fetch_other_human_made(cfg, tile, bbox, session=session)
+    inland = fetch_water(cfg, tile, bbox, session=session)
+    land = land_polygons(bbox)
     geoms = [shapely.geometry.shape(f["geometry"]) for f in feats if f.get("geometry")]
     b_frac = footprint_fraction(project(geoms, "EPSG:4326", grid.crs), grid, cfg.labels.supersample)
     o_geoms = other_human_made_geoms(osm, cfg, grid.crs)
     o_frac = footprint_fraction(o_geoms, grid, cfg.labels.supersample)
-    train, score = compose_labels(b_frac, o_frac, cfg)
-    write_cog(frac_p, b_frac, grid, ["building_fraction"], dtype="float32")
-    write_cog(ohm_p, o_frac, grid, ["other_human_made_fraction"], dtype="float32")
-    write_cog(lab_p, np.stack([train, score]), grid, ["label", "label_score"], nodata=cfg.classes.nodata,
-              tags={"inputs_hash": fp, "osm_snapshot": cfg.osm.snapshot,
-                    "classes": ",".join(f"{k}={v}" for k, v in cfg.classes.codes.items())})
-    codes = cfg.classes.codes
-    log.info("%s: %d footprints, %d infrastructure shapes; building %.2f%%, other_human_made %.2f%%, "
-             "mixed (not trained on) %.2f%% of pixels", tile, len(geoms), len(o_geoms),
-             100 * float((train == codes["building"]).mean()), 100 * float((train == codes["other_human_made"]).mean()),
-             100 * float(((b_frac > 0) | (o_frac > 0))[train == cfg.classes.nodata].sum() / train.size))
-    return frac_p, lab_p
+    lakes = [shapely.geometry.shape(f["geometry"]) for f in inland
+             if f.get("geometry") and f["geometry"].get("type") in ("Polygon", "MultiPolygon")]
+    sea = sea_geoms(land, grid)
+    w_frac = footprint_fraction(project(lakes, "EPSG:4326", grid.crs) + sea, grid, cfg.labels.supersample)
+    tags = {"inputs_hash": fp, "osm_snapshot": cfg.osm.snapshot}
+    write_cog(wat_p, w_frac, grid, ["osm_water_fraction"], dtype="float32", tags=tags)
+    write_cog(ohm_p, o_frac, grid, ["other_human_made_fraction"], dtype="float32", tags=tags)
+    write_cog(bld_p, b_frac, grid, ["building_fraction"], dtype="float32", tags=tags)  # written last
+    log.info("%s: %d footprints, %d infrastructure shapes, %d inland water polygons, %d land polygons; OSM water %.2f%% "
+             "of pixels (sea %s)", tile, len(geoms), len(o_geoms), len(lakes), len(land),
+             100 * float((w_frac >= cfg.labels.water_min_fraction).mean()), "yes" if sea else "no")
+    return True
+
+
+def build_labels(tile: str, cfg: Config, months: list[int] | None = None, grid: Grid | None = None,
+                 force: bool = False, session=None) -> dict[int, str]:
+    """Write the fraction rasters, then one label raster per tile-month; returns {month: status}.
+
+    Status: "built", "skipped" (fingerprint of the OSM inputs and the month's SCL sidecar unchanged) or "no_sidecar"
+    (the SCL water share of that month is missing: run the ``water`` command; nothing is written for it).
+    """
+    year = cfg.year
+    grid = grid or tile_grid(tile, year)
+    rebuilt = build_fractions(tile, cfg, grid, force, session)
+    fp = static_fingerprint(cfg)
+    fracs = None
+    status: dict[int, str] = {}
+    for m in months or range(1, 13):
+        sc = water_share_path(tile, year, m)
+        if not sc.exists():
+            log.warning("%s %d-%02d: no SCL water-share sidecar, month skipped", tile, year, m)
+            status[m] = "no_sidecar"
+            continue
+        mfp = month_fingerprint(fp, stored_hash(sc))
+        out = label_path(tile, year, m)
+        if not force and not rebuilt and out.exists() and stored_hash(out) == mfp:
+            status[m] = "skipped"
+            continue
+        if fracs is None:
+            fracs = (_read(building_fraction_path(tile, year)), _read(other_human_made_fraction_path(tile, year)),
+                     _read(osm_water_fraction_path(tile, year)))
+        scl = _read(sc, grid)
+        train, score = compose_month(*fracs, scl, cfg)
+        write_cog(out, np.stack([train, score]), grid, ["label", "label_score"], nodata=cfg.classes.nodata,
+                  tags={"inputs_hash": mfp, "osm_snapshot": cfg.osm.snapshot,
+                        "classes": ",".join(f"{k}={v}" for k, v in cfg.classes.codes.items())})
+        c = cfg.classes.codes
+        log.info("%s %d-%02d: water %.2f%%, building %.2f%%, other_human_made %.2f%%, not trained on %.2f%% of pixels",
+                 tile, year, m, *(100 * float((train == c[k]).mean()) for k in ("water", "building", "other_human_made")),
+                 100 * float((train == cfg.classes.nodata).mean()))
+        status[m] = "built"
+    return status

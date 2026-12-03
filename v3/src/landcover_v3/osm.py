@@ -132,3 +132,9 @@ def fetch_other_human_made(cfg: Config, tile: str, bbox: Box, session=None,
     return {"roads": fetch_features(cfg, tile, bbox, "roads", t.roads_filter(), session, sleep, tags=True),
             "rail": fetch_features(cfg, tile, bbox, "rail", t.rail_filter(), session, sleep),
             "areas": fetch_features(cfg, tile, bbox, "areas", t.areas_filter(), session, sleep)}
+
+
+def fetch_water(cfg: Config, tile: str, bbox: Box, session=None,
+                sleep: Callable[[float], None] = time.sleep) -> list[dict]:
+    """Inland water polygons (lon/lat GeoJSON features); sea comes from the land polygons, not from OSM tags."""
+    return fetch_features(cfg, tile, bbox, "water", cfg.osm.water.ohsome_filter(), session, sleep)
