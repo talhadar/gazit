@@ -32,3 +32,9 @@ def osm_buildings_path(snapshot: str, tile: str, filter_key: str) -> Ref:
 def other_human_made_fraction_path(tile: str, year: int) -> Ref:
     """float32 share of each pixel covered by buffered roads, rail and infrastructure polygons."""
     return labels_dir(tile) / f"{tile}_{year}_other_human_made_fraction.tif"
+
+
+def water_share_path(tile: str, year: int, month: int) -> Ref:
+    """float32 share of valid observations SCL classes as water (NaN: no valid observation), 10 m, next to the
+    composite ``<tile>/<tile>_YYYYMM.tif`` whose band layout it leaves untouched. Carries ``inputs_hash``."""
+    return artifact("composites", f"{tile}/{tile}_{year}{month:02d}_water_share.tif")

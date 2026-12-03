@@ -5,7 +5,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src" / "landcover_v3"
 # shared infrastructure of the base package (storage, compositing, search/fetch, grid/AOI, paths, logging, runs)
 ALLOWED = {"storage", "paths", "logging_setup", "aoi", "search", "s3fetch", "credentials", "composite_core",
-           "composite_io", "composite_run", "runs"}
+           "composite_io", "composite_run", "runs", "lags"}
 
 
 def violations(source: str) -> list[str]:

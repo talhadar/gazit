@@ -1,4 +1,4 @@
-"""landcover_v3 labels   (phase 1 tracer: OSM building labels for tiles)."""
+"""landcover_v3 labels | water   (OSM labels for tiles; SCL water-share sidecars)."""
 from __future__ import annotations
 
 import argparse
@@ -33,7 +33,29 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--preview-month", type=int, default=6)
     sp.add_argument("--window", nargs=4, type=int, metavar=("COL", "ROW", "W", "H"), help="preview window")
     sp.add_argument("--verbose", "-v", action="store_true")
+    wp = sub.add_parser("water", help="Compute SCL water-share sidecars next to the composites (backfill by default)")
+    wp.add_argument("--config", "-c", type=Path, required=True)
+    wp.add_argument("--tiles", "-t", nargs="+", type=_tile, metavar="TILE", help="restrict the backfill to these tiles")
+    wp.add_argument("--months", "-m", nargs="+", type=int, metavar="M", help="restrict to these months (any year)")
+    wp.add_argument("--force", action="store_true", help="recompute even when the sidecar is current")
+    wp.add_argument("--keep-raw", action="store_true", help="keep downloaded SCL files")
+    wp.add_argument("--profile", help="CDSE credentials profile")
+    wp.add_argument("--verbose", "-v", action="store_true")
     return p
+
+
+def run_water(args) -> int:
+    from landcover.credentials import load_credentials
+    from landcover.s3fetch import S3Fetcher
+    from landcover.search import get_scene_table
+
+    from .water import backfill_water, backfill_plan
+
+    cfg = load_config(args.config)
+    plan = [p for p in backfill_plan(cfg, args.tiles) if not args.months or p[2] in args.months]
+    summary = backfill_water(plan, get_scene_table, S3Fetcher(load_credentials(args.profile)), cfg,
+                             force=args.force, keep_raw=args.keep_raw)
+    return 1 if summary.failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -41,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging(args.verbose)
     if args.storage:
         os.environ["LANDCOVER_STORAGE"] = str(args.storage)
+    if args.command == "water":
+        return run_water(args)
     from .labels import build_labels
     from .osm import OsmError
 

@@ -39,3 +39,21 @@ PYTHONPATH=v3/src uv run pytest v3/tests -q                              # tests
   `label_score` they carry the majority of building / other_human_made / uncovered; where uncovered wins they stay `255`
   until the remaining classes exist.
 - The preview (`--preview`) shows building in red, other_human_made in blue and both fraction rasters.
+
+## SCL water share (sidecar rasters)
+
+```bash
+v3/run.sh water -c v3/configs/v3.yaml -v                       # backfill: 16 tiles x 12 months of 2021 + the Gaza months and their lags
+v3/run.sh water -c v3/configs/v3.yaml -t 36RXV -m 1 7 --force  # restrict / recompute
+```
+
+- `composites/<tile>/<tile>_YYYYMM_water_share.tif` (next to the composite, which is unchanged): float32, 10 m, per pixel the
+  share of valid observations in the month that SCL classes as water (class 6); NaN where there is no valid observation.
+  Computed from the SCL layers alone (no band is downloaded; SCL files are deleted after reading unless `--keep-raw`).
+- "Valid" is the compositing definition: not in `compositing.scl_bad` and not within `dilation_px_20m` of a dilated cloud class.
+  Keep `compositing:` in `v3.yaml` equal to the config the composites were built with.
+- Idempotent: the `inputs_hash` tag covers the invalid-SCL settings, the water class and the month's scene set; a current
+  sidecar is skipped, a changed one is recomputed. One failing month does not stop the run; the summary log lists built /
+  current / no-scenes / failed tile-months, and a rerun resumes.
+- Backfill plan: all months of `year` for train + holdout tiles, plus `water.extra` months (Gaza 36RXV 2022-01, 2022-07) and
+  their lag months (`water.lags` 3/6/9 seasonal, 12 yearly).

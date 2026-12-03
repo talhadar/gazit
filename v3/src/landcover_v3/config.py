@@ -154,12 +154,47 @@ class LabelRules(_Strict):
         return self
 
 
+class Compositing(_Strict):
+    """SCL settings that decide which observations are invalid. Defaults equal the shared compositing defaults
+    (``landcover.composite_core.CompositeParams``) and must be kept in step with the config the composites were built with."""
+    scl_bad: list[int] = [0, 1, 3, 8, 9, 10]
+    dilate_classes: list[int] = [3, 8, 9]
+    dilation_px_20m: int = 2
+
+
+class ExtraMonths(_Strict):
+    tile: str
+    months: list[str]  # "YYYY-MM": the months to compute; their lag months are added automatically
+
+    @field_validator("tile")
+    @classmethod
+    def _tile(cls, v: str) -> str:
+        return validate_tile(v)
+
+    @field_validator("months")
+    @classmethod
+    def _months(cls, v: list[str]) -> list[str]:
+        for m in v:
+            if not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", m):
+                raise ValueError(f"month must be YYYY-MM: {m!r}")
+        return v
+
+
+class Water(_Strict):
+    """SCL water share sidecars: the share of valid observations SCL classes as ``water_class``."""
+    water_class: int = 6
+    lags: list[int] = [3, 6, 9, 12]       # seasonal (3/6/9) and yearly (12) lag months added in the backfill
+    extra: list[ExtraMonths] = []         # tile-months beyond the training/holdout year (e.g. Gaza 2022)
+
+
 class Config(_Strict):
     year: int
     tiles: Tiles
     classes: Classes
     osm: Osm
     labels: LabelRules = LabelRules()
+    compositing: Compositing = Compositing()
+    water: Water = Water()
 
     def label_fingerprint(self) -> str:
         """Hash of everything that shapes the label rasters: class codes, OSM snapshot and tags, thresholds.
