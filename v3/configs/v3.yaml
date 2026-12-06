@@ -1,0 +1,13 @@
+# v3 config. Imagery window: December 2025 - November 2026 (12 months).
+tiles:
+  train: [36RUV, 36SXA, 36RYV, 36SYC, 37RBM, 37SEA, 38SMB, 38RPV, 39SUB, 38RPN, 40QFM, 38PMB, 36QVL]
+  holdout: [40RCN, 39SWS, 37SDB]
+  gaza: [36RXV]            # visual check only: built, never trained on or scored
+window:
+  start: "2025-12"
+  end: "2026-11"
+compositing:               # same SCL classes and dilation as v1/v2
+  scl_bad: [0, 1, 3, 8, 9, 10]
+  scl_valid: [2, 4, 5, 6, 7, 11]
+  dilate_classes: [3, 8, 9]
+  dilation_px_20m: 2

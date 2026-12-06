@@ -1,0 +1,27 @@
+# Composites on a MinIO / S3-compatible bucket, everything else local. Credentials never go here:
+# set LANDCOVER_S3_ACCESS_KEY / LANDCOVER_S3_SECRET_KEY in .env (same variables as v1/v2).
+backends:
+  disk:
+    type: local
+    root: ../data
+  minio:
+    type: s3
+    bucket: landcover-v3
+    prefix: v3
+    endpoint_url: http://localhost:9000
+    region: us-east-1
+
+artifacts:
+  scenes: disk
+  composites: minio
+  osm: disk
+  land: disk
+  labels: disk
+  samples: disk
+  runs: disk
+  predictions: disk
+  jobs: disk
+  classmaps: disk
+
+cache_root: ../.cache/landcover_v3
+cache_max_gb: 50

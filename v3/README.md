@@ -1,0 +1,31 @@
+# v3 — self-contained one-stage land-cover pipeline
+
+Its own uv project (`v3/pyproject.toml`, `v3/uv.lock`), package `landcover_v3`, CLI `landcover-v3`. It imports nothing
+from `landcover`, `landcover_v2` or `landcover_ui` (enforced by `tests/test_import_boundary.py`), so those can be deleted
+by removing folders. Tracks PRD #66; this is slice #67 (composites).
+
+## Run (from the repo root)
+
+```bash
+v3/run.sh composites build                       # all 17 tiles x Dec 2025 - Nov 2026; restartable, idempotent
+v3/run.sh composites build --tile 36RUV --month 2026-01
+v3/run.sh composites check                       # lists missing / invalid tile-months, exit 1 if any
+v3/run.sh --storage v3/configs/storage.minio.example.yaml composites check
+```
+
+Needs `CDSE_S3_ACCESS_KEY` / `CDSE_S3_SECRET_KEY` (env or `.env`) for `build`. Tests: `cd v3 && uv run pytest`.
+
+## Storage
+
+Same config format as v1/v2 (named backends, per-artifact routing, local cache), with v3's own artifact kinds.
+Select with `--storage PATH` or `LANDCOVER_V3_STORAGE` (v1/v2's `LANDCOVER_STORAGE` is ignored). With neither, everything
+is local under `v3/data` (raw downloads and cache under `v3/.cache/landcover_v3`). S3/MinIO credentials come from
+`LANDCOVER_S3_ACCESS_KEY` / `LANDCOVER_S3_SECRET_KEY` in `.env`, as before. v3 refuses a storage root inside gazit's
+`data` folder or `landcover_usage`.
+
+## Composites
+
+Same scene search, SCL masking (bad classes, dilation) and 7-band int16 COG output as v1/v2
+(`<tile>/<tile>_YYYYMM.tif` + `.stats.json`); `configs/v3.yaml` sets the tiles and the 12-month window.
+`check` validates band count, dtype and band names for composites on local storage; for composites on object storage it
+checks existence, size and the stats sidecar (it does not download them).

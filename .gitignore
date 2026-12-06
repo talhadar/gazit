@@ -25,3 +25,6 @@ data/land/
 data/.cache/
 data/v2_samples/
 data/predictions/
+# v3 data and caches
+v3/data/
+v3/.cache/
