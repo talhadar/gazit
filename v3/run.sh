@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# Run from the project root:  v3/run.sh labels ...
-cd "$(dirname "$0")/.." && PYTHONPATH=v3/src exec uv run python -m landcover_v3 "$@"
