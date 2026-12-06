@@ -14,6 +14,7 @@ import numpy as np
 QUALITY_CLEAN, QUALITY_FALLBACK, QUALITY_NODATA = 0, 1, 2
 N_BANDS = 5
 NODATA_VALUE = 0
+WATER_SCL = 6
 
 
 @dataclass(frozen=True)
@@ -173,3 +174,44 @@ def composite_month(
     """Fill-in composite. Acquisitions must be in sensing-time order."""
     plan = plan_composite([a.scl for a in acquisitions], params, shape_10m)
     return apply_plan(plan, acquisitions, on_done)
+
+
+@dataclass(frozen=True)
+class WaterShare:
+    """Per 10 m pixel: share of valid observations that SCL calls water, and the valid count."""
+
+    share: np.ndarray  # (H, W) float32, NaN where there is no valid observation
+    valid: np.ndarray  # (H, W) uint8, number of valid observations (saturates at 255)
+
+    def stack(self) -> np.ndarray:
+        """2-band float32 array: share, valid-observation count."""
+        return np.stack([self.share, self.valid.astype(np.float32)])
+
+
+def water_share(
+    scls: Sequence[np.ndarray],
+    params: CompositeParams = CompositeParams(),
+    shape_10m: tuple[int, int] | None = None,
+) -> WaterShare:
+    """SCL water share over the month's scenes (same scenes as the composite).
+
+    An observation is valid where SCL is not masked (the compositor's own bad + dilated-cloud mask), so
+    "valid" means the same as a clean composite pixel; water is SCL == 6 among those. Counted at 20 m,
+    then upsampled to the composite's 10 m grid.
+    """
+    if not scls:
+        raise ValueError("no acquisitions")
+    h20, w20 = scls[0].shape
+    s = params.scale
+    shape = shape_10m or (h20 * s, w20 * s)
+    valid = np.zeros((h20, w20), dtype=np.int32)
+    water = np.zeros((h20, w20), dtype=np.int32)
+    for scl in scls:
+        if scl.shape != (h20, w20):
+            raise ValueError("SCL shapes differ")
+        ok = ~bad_mask_20m(scl, params)
+        valid += ok
+        water += ok & (scl == WATER_SCL)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        share = np.where(valid > 0, water / np.maximum(valid, 1), np.nan).astype(np.float32)
+    return WaterShare(_up(share, s, shape), _up(np.minimum(valid, 255).astype(np.uint8), s, shape))

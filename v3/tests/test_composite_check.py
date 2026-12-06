@@ -3,8 +3,8 @@ import rasterio
 from rasterio.transform import from_origin
 
 from landcover_v3.composite_check import check_composites, report
-from landcover_v3.composite_io import BAND_NAMES
-from landcover_v3.paths import composite_path, composite_stats_path
+from landcover_v3.composite_io import BAND_NAMES, WATER_BAND_NAMES
+from landcover_v3.paths import composite_path, composite_stats_path, composite_water_path
 from tests.conftest import local
 from tests.test_composite_io import CFG
 from landcover_v3.config import Config
@@ -17,7 +17,7 @@ def small_cfg() -> Config:
     return Config.model_validate(d)
 
 
-def write_tif(tile, y, m, count=len(BAND_NAMES), names=BAND_NAMES, dtype="int16", stats=True):
+def write_tif(tile, y, m, count=len(BAND_NAMES), names=BAND_NAMES, dtype="int16", stats=True, water=True):
     path = local(composite_path(tile, y, m))
     path.parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(path, "w", driver="GTiff", height=2, width=2, count=count, dtype=dtype,
@@ -27,6 +27,17 @@ def write_tif(tile, y, m, count=len(BAND_NAMES), names=BAND_NAMES, dtype="int16"
             ds.set_band_description(i, n)
     if stats:
         composite_stats_path(tile, y, m).write_json({})
+    if water:
+        write_water(tile, y, m)
+
+
+def write_water(tile, y, m, names=WATER_BAND_NAMES, dtype="float32", transform=from_origin(0, 20, 10, 10)):
+    path = local(composite_water_path(tile, y, m))
+    with rasterio.open(path, "w", driver="GTiff", height=2, width=2, count=2, dtype=dtype,
+                       crs="EPSG:32636", transform=transform) as ds:
+        ds.write(np.zeros((2, 2, 2), dtype))
+        for i, n in enumerate(names, 1):
+            ds.set_band_description(i, n)
 
 
 def test_everything_missing():
@@ -66,3 +77,16 @@ def test_ok_when_all_valid_and_selection_restricts():
             write_tif(t, 2026, m)
     assert check_composites(small_cfg()).ok
     assert len(check_composites(small_cfg(), ["36RUV"], [(2026, 1)]).required) == 1
+
+
+def test_missing_or_bad_water_sidecar_is_reported():
+    write_tif("36RUV", 2026, 1, water=False)
+    write_tif("36RUV", 2026, 2, water=False); write_water("36RUV", 2026, 2, dtype="int16")
+    write_tif("40RCN", 2026, 1, water=False); write_water("40RCN", 2026, 1, names=["a", "b"])
+    write_tif("40RCN", 2026, 2, water=False); write_water("40RCN", 2026, 2, transform=from_origin(5, 20, 10, 10))
+    res = check_composites(small_cfg())
+    why = {(t, m): w for t, y, m, w in res.invalid}
+    assert "water sidecar missing" in why[("36RUV", 1)] and "backfill" in why[("36RUV", 1)]
+    assert "float32" in why[("36RUV", 2)]
+    assert "band names" in why[("40RCN", 1)]
+    assert "grid differs" in why[("40RCN", 2)]

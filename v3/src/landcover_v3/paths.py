@@ -92,3 +92,8 @@ def composite_path(tile: str, year: int, month: int) -> Ref:
 
 def composite_stats_path(tile: str, year: int, month: int) -> Ref:
     return composite_path(tile, year, month).with_suffix(".stats.json")
+
+
+def composite_water_path(tile: str, year: int, month: int) -> Ref:
+    """SCL water-share sidecar: 2 float32 bands (water_share, valid_obs) on the composite's grid."""
+    return composite_path(tile, year, month).with_suffix(".water.tif")

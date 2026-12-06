@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from .composite_io import build_month
+from .composite_io import build_month, composite_done
 from .config import Config
 from .paths import composite_path, composite_stats_path
 from .s3fetch import Fetcher
@@ -45,11 +45,11 @@ def run_composites(items: list[tuple[str, int, int]], scenes_for, fetcher: Fetch
         by_tile.setdefault(tile, []).append((y, m))
     for ti, (tile, months) in enumerate(by_tile.items(), 1):
         # nothing to build for this tile: no catalogue lookup either (a second run does no work)
-        todo = any(not composite_path(tile, y, m).exists() for y, m in months)
+        todo = any(not composite_done(tile, y, m) for y, m in months)
         scenes: list[Scene] = scenes_for(tile) if todo else []
         for mi, (y, m) in enumerate(months, 1):
             log.info("[tile %d/%d %s] [month %d/%d] %d-%02d", ti, len(by_tile), tile, mi, len(months), y, m)
-            existed = composite_path(tile, y, m).exists()
+            existed = composite_done(tile, y, m)
             try:
                 out = build_month(tile, y, m, scenes, fetcher, cfg, keep_raw=keep_raw)
             except Exception as e:  # network drops etc.; rerun resumes

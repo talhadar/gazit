@@ -29,3 +29,12 @@ Same scene search, SCL masking (bad classes, dilation) and 7-band int16 COG outp
 (`<tile>/<tile>_YYYYMM.tif` + `.stats.json`); `configs/v3.yaml` sets the tiles and the 12-month window.
 `check` validates band count, dtype and band names for composites on local storage; for composites on object storage it
 checks existence, size and the stats sidecar (it does not download them).
+
+### SCL water-share sidecar
+
+Each build also writes `<tile>/<tile>_YYYYMM.water.tif` (2 float32 bands on the composite's 10 m grid):
+`water_share` = share of valid observations with SCL = 6 (NaN where there is none) and `valid_obs` = the count of valid
+observations. "Valid" uses the compositor's own mask (bad classes + dilated cloud). It is computed from the SCLs already
+loaded for the composite, so there are no extra downloads, and the composite itself is unchanged. `check` reports tile-months
+without (or with a malformed) sidecar; a composite lacking its sidecar is rebuilt by `composites build` (identical output)
+to backfill it.

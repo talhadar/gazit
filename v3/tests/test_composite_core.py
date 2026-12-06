@@ -2,7 +2,7 @@ import numpy as np
 
 from landcover_v3.composite_core import (
     Acquisition, CompositeParams, apply_plan, bad_mask_20m, composite_month, dilate,
-    plan_composite, _up,
+    plan_composite, water_share, _up,
 )
 
 H = W = 8  # 20 m grid -> 16x16 at 10 m
@@ -164,3 +164,32 @@ def test_plan_apply_matches_reference_on_random_inputs():
         r = composite_month(acqs, p)
         b, d, q = _reference(acqs, p, (2 * H, 2 * W))
         assert (r.bands == b).all() and (r.src_day == d).all() and (r.quality == q).all()
+
+
+def test_water_share_and_count():
+    water, land, cloud = scl_full(6), scl_full(4), scl_full(9)
+    p = CompositeParams(dilation_px=0)
+    ws = water_share([water, land, cloud], p)  # cloud is not a valid observation
+    assert ws.share.shape == (2 * H, 2 * W) and ws.share.dtype == np.float32
+    assert (ws.valid == 2).all() and np.allclose(ws.share, 0.5)
+
+
+def test_water_share_pixels_without_valid_observations_are_nan_and_zero():
+    s = scl_full(6); s[:, :2] = 0; s[4, 4] = 9
+    ws = water_share([s], CompositeParams(dilation_px=0))
+    assert np.isnan(ws.share[:, :4]).all() and (ws.valid[:, :4] == 0).all()
+    assert np.isnan(ws.share[8:10, 8:10]).all() and (ws.valid[8:10, 8:10] == 0).all()
+    assert (ws.share[:, 4:8] == 1).all() and (ws.valid[:, 4:8] == 1).all()
+
+
+def test_water_share_uses_dilated_cloud_mask_like_the_composite():
+    s = scl_full(6); s[4, 4] = 9
+    ws = water_share([s])  # default dilation 2 px at 20 m
+    assert ws.valid[::2, ::2].sum() == H * W - 25
+
+
+def test_water_share_aligned_with_composite_and_stack():
+    r = composite_month([acq(1, scl_full(6), 1)])
+    ws = water_share([scl_full(6)])
+    assert ws.share.shape == r.quality.shape and (ws.share == 1).all()
+    assert ws.stack().shape == (2, 2 * H, 2 * W) and ws.stack().dtype == np.float32

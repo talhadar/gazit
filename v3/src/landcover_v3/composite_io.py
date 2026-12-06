@@ -14,9 +14,9 @@ from rasterio.enums import Resampling
 from rasterio.transform import Affine
 
 from .composite_core import (QUALITY_CLEAN, QUALITY_FALLBACK, QUALITY_NODATA, Acquisition,
-                             CompositeParams, composite_month)
+                             CompositeParams, WaterShare, composite_month, water_share)
 from .config import Config
-from .paths import composite_path, composite_stats_path, raw_dir
+from .paths import composite_path, composite_stats_path, composite_water_path, raw_dir
 from .s3fetch import Fetcher
 from .search import Scene
 from .storage import Ref, as_ref
@@ -25,6 +25,7 @@ log = logging.getLogger("landcover_v3.composite")
 
 BANDS = ["B02", "B03", "B04", "B08", "B11"]
 BAND_NAMES = BANDS + ["src_day", "quality"]
+WATER_BAND_NAMES = ["water_share", "valid_obs"]
 BOA_OFFSET = 1000
 OFFSET_FROM_BASELINE = 4.0
 
@@ -68,14 +69,19 @@ def _read_bands(fetcher: Fetcher, scene: Scene, shape: tuple[int, int],
 
 
 def _write_cog(out: "Ref | Path", stack: np.ndarray, transform: Affine, crs, names: list[str] | None = BAND_NAMES) -> None:
-    profile = dict(driver="COG", dtype="int16", count=stack.shape[0], height=stack.shape[1],
+    profile = dict(driver="COG", dtype=str(stack.dtype), count=stack.shape[0], height=stack.shape[1],
                    width=stack.shape[2], crs=crs, transform=transform, compress="DEFLATE",
-                   predictor=2, blocksize=512, overview_resampling="nearest")
+                   predictor=3 if stack.dtype.kind == "f" else 2, blocksize=512, overview_resampling="nearest")
     with as_ref(out).write() as tmp:
         with rasterio.open(tmp, "w", **profile) as dst:
             dst.write(stack)
             for i, name in enumerate(names or [], 1):
                 dst.set_band_description(i, name)
+
+
+def composite_done(tile: str, year: int, month: int) -> bool:
+    """A tile-month is finished when both the composite and its water sidecar exist."""
+    return composite_path(tile, year, month).exists() and composite_water_path(tile, year, month).exists()
 
 
 def composite_stats(result, n_scenes: int, scene_ids: list[str]) -> dict:
@@ -117,7 +123,7 @@ def build_month(tile: str, year: int, month: int, scenes: list[Scene], fetcher: 
     crash are cleared too. ``keep_raw`` disables all deletion."""
     out = composite_path(tile, year, month)
     month_scenes = scenes_for_month(scenes, year, month)
-    if out.exists():
+    if composite_done(tile, year, month):
         log.info("%s %d-%02d: composite exists, skipping", tile, year, month)
         if not keep_raw:
             cleanup_raw(month_scenes)
@@ -162,8 +168,12 @@ def build_month(tile: str, year: int, month: int, scenes: list[Scene], fetcher: 
     stats = composite_stats(result, len(month_scenes), [s.product_id for s in month_scenes])
     stats.update(scenes_downloaded=bands_loaded, scenes_skipped=len(month_scenes) - bands_loaded,
                  mb_downloaded=round(transferred / 1e6, 3))
-    # the composite itself is the "done" marker, so it is written last (stats first)
+    # same scenes, SCLs already in memory: no extra downloads. A composite without sidecar is rebuilt
+    # (identically) to backfill it.
+    ws = water_share([a.scl for a in acqs], params_from_config(cfg), shape_10m=shape)
+    # the composite is the "done" marker, so it is written last (sidecars first)
     composite_stats_path(tile, year, month).write_json(stats, indent=1)
+    _write_cog(composite_water_path(tile, year, month), ws.stack(), transform10, crs, WATER_BAND_NAMES)
     _write_cog(out, result.stack(), transform10, crs)
     if not keep_raw:
         freed = cleanup_raw(month_scenes)

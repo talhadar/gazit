@@ -302,3 +302,32 @@ def test_interrupted_composite_leaves_no_output_and_resumes(data, monkeypatch):
     monkeypatch.setattr(cio, "_write_cog", real)
     out = build_month("36RUV", 2021, 3, scenes, DirFetcher(src), CFG)
     assert out.exists() and composite_stats_path("36RUV", 2021, 3).exists()
+
+
+def test_build_writes_water_sidecar_in_same_pass_without_extra_downloads(data):
+    from landcover_v3.paths import composite_water_path
+    src = data / "src"
+    # A: water on the left half, land on the right; B: water everywhere (adds no composite pixels)
+    scl = np.full((H20, H20), 4, np.uint8); scl[:, :2] = 6
+    scenes = [make_scene(src, "A", 3, 4, 3000), make_scene(src, "B", 8, 6, 5000)]
+    _write(src / "A" / "SCL.tif", scl, 20)
+    f = DirFetcher(src)
+    out = build_month("36RUV", 2021, 3, scenes, f, CFG)
+    assert not any(p == "B" and b != "SCL" for p, b in f.calls)  # still no extra band downloads
+    with rasterio.open(local(out)) as c, rasterio.open(local(composite_water_path("36RUV", 2021, 3))) as w:
+        assert list(w.descriptions) == ["water_share", "valid_obs"] and w.dtypes[0] == "float32"
+        assert (w.shape, w.transform, w.crs) == (c.shape, c.transform, c.crs)
+        a = w.read()
+    assert np.allclose(a[0][:, :4], 1.0) and np.allclose(a[0][:, 4:], 0.5)  # B is all water
+    assert (a[1] == 2).all()
+
+
+def test_composite_without_sidecar_is_rebuilt_to_backfill(data):
+    from landcover_v3.paths import composite_water_path
+    src = data / "src"
+    scenes = [make_scene(src, "A", 3, 4, 3000)]
+    build_month("36RUV", 2021, 3, scenes, DirFetcher(src), CFG)
+    composite_water_path("36RUV", 2021, 3).delete()
+    f = DirFetcher(src)
+    build_month("36RUV", 2021, 3, scenes, f, CFG)
+    assert composite_water_path("36RUV", 2021, 3).exists() and f.calls
