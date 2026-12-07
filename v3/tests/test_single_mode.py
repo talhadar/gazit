@@ -170,3 +170,14 @@ def test_cli_sample_train_predict(cfg, tmp_path, capsys):
 def test_holdout_tiles_are_refused(cfg):
     with pytest.raises(ValueError, match="only training tiles"):
         sample.build_samples(cfg, ["40RCN"])
+
+
+def test_draw_month_takes_all_it_has_when_short(cfg):
+    import numpy as np
+    from landcover_v3.sample import draw_month
+    label = np.zeros((4, 4), np.uint8)
+    label[0, :2] = 1
+    taken = np.zeros(16, bool)
+    rng = np.random.default_rng(0)
+    first = draw_month(label, np.ones((4, 4), bool), taken, [1], {1: 5}, rng)
+    assert len(first[0][1]) == 2 and taken.sum() == 2

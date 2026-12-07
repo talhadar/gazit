@@ -23,7 +23,7 @@ import rasterio
 
 from .config import Config
 from .features import QUALITY_NODATA, feature_names
-from .paths import composite_path, label_meta_path, sample_dir, sample_part_path
+from .paths import composite_path, composite_water_path, label_meta_path, sample_dir, sample_part_path
 from .report import CLASS_NAMES, sampleable_classes, tile_class_counts
 from .storage import Ref
 from .tileio import features_at
@@ -51,7 +51,7 @@ def label_fingerprint_of(tiles: list[str]) -> str:
 def sample_key(cfg: Config, tiles: list[str], fingerprint: str) -> str:
     payload = {"seed": cfg.sampling.seed, "n": cfg.sampling.per_class_per_tile, "tiles": sorted(tiles),
                "months": cfg.window.months(), "min_class_pixels": cfg.labels.min_class_pixels,
-               "labels": fingerprint}
+               "labels": fingerprint, "features": feature_names("single")}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -60,21 +60,22 @@ def month_quotas(n: int, months: int) -> list[int]:
     return [n // months + (1 if i < n % months else 0) for i in range(months)]
 
 
-def draw_month(label: np.ndarray, valid: np.ndarray, taken: np.ndarray, classes: list[int], quota: int,
-               rng: np.random.Generator) -> list[tuple[int, np.ndarray]]:
-    """Per class, ``quota`` fresh flat pixel indices (all there are if fewer); marks them in ``taken``."""
+def draw_month(label: np.ndarray, valid: np.ndarray, taken: np.ndarray, classes: list[int],
+               quota: "int | dict[int, int]", rng: np.random.Generator) -> list[tuple[int, np.ndarray]]:
+    """Per class, ``quota`` fresh flat pixel indices (all there are if fewer); marks them in ``taken``.
+    ``quota`` is one number for every class or one per class."""
     flat, ok = label.ravel(), (valid & ~taken.reshape(valid.shape)).ravel()
     out = []
     for c in classes:
+        q = quota[c] if isinstance(quota, dict) else quota
         cand = np.flatnonzero((flat == c) & ok)
-        idx = cand if len(cand) <= quota else rng.choice(cand, size=quota, replace=False)
+        idx = cand if len(cand) <= q else rng.choice(cand, size=q, replace=False)
         taken[idx] = True
         out.append((c, np.sort(idx)))
     return out
 
 
 def _tile_months(cfg: Config, tile: str) -> list[tuple[int, int]]:
-    from .paths import composite_water_path
     have = [(y, m) for y, m in cfg.window.months()
             if composite_path(tile, y, m).exists() and composite_water_path(tile, y, m).exists()]
     if not have:
@@ -93,15 +94,18 @@ def sample_tile(cfg: Config, tile: str, key: str) -> Ref:
     quotas = month_quotas(cfg.sampling.per_class_per_tile, len(months))
     taken = None
     parts = []
-    for i, ((y, m), quota) in enumerate(zip(months, quotas)):
+    owed = dict.fromkeys(classes, 0)      # a month short of its quota passes the rest on to the later months
+    for (y, m), quota in zip(months, quotas):
         label = monthly_labels(cfg, tile, y, m)
         with composite_path(tile, y, m).read() as cp:
             with rasterio.open(cp) as ds:
                 valid = ds.read(7) < QUALITY_NODATA
             if taken is None:
                 taken = np.zeros(label.size, bool)
-            rng = np.random.default_rng([cfg.sampling.seed, zlib.crc32(tile.encode()), i])
-            drawn = draw_month(label, valid, taken, classes, quota, rng)
+            rng = np.random.default_rng([cfg.sampling.seed, zlib.crc32(tile.encode()), y * 12 + m])
+            drawn = draw_month(label, valid, taken, classes, {c: quota + owed[c] for c in classes}, rng)
+            for c, d in drawn:
+                owed[c] += quota - len(d)
             idx = np.concatenate([d for _, d in drawn]) if drawn else np.empty(0, np.int64)
             rows, cols = idx // label.shape[1], idx % label.shape[1]
             names, feats = features_at(cp, rows, cols, m)

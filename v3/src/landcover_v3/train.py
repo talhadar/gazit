@@ -35,6 +35,8 @@ def load_samples(key: str, mode: str) -> tuple[np.ndarray, np.ndarray, dict]:
     with (folder / f"{mode}.parquet").read() as p:
         table = pq.read_table(p)
     names = feature_names(mode)
+    if manifest["features"].get(mode) != names:
+        raise ValueError(f"sample set {key} was built with a different {mode} feature set; run `sample --force`")
     X = np.column_stack([table[n].to_numpy(zero_copy_only=False) for n in names]).astype(np.float32)
     return X, y, manifest
 

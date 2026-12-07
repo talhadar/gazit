@@ -7,7 +7,7 @@ import numpy as np
 import rasterio
 from rasterio.windows import Window
 
-from .features import HALO, QUALITY_NODATA, single_features
+from .features import HALO, QUALITY_NODATA, feature_names, single_features
 
 BLOCK = 512
 
@@ -44,7 +44,6 @@ def features_at(path, rows: np.ndarray, cols: np.ndarray, month: int) -> tuple[l
                 out = np.full((len(rows), len(names)), np.nan, np.float32)
             out[sel] = f[rows[sel] - r0 + HALO, cols[sel] - c0 + HALO]
     if out is None:
-        from .features import feature_names
         names = feature_names("single")
         out = np.zeros((0, len(names)), np.float32)
     return names, out
