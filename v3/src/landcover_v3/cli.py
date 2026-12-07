@@ -9,6 +9,7 @@
     landcover-v3 [--storage PATH] train --mode single [-c CONFIG] [--samples KEY]
     landcover-v3 [--storage PATH] predict --mode single --run RUN --tile T --month YYYY-MM [-c CONFIG]
     landcover-v3 [--storage PATH] evaluate --mode single --run RUN [--tile T ...] [-c CONFIG]
+    landcover-v3 [--storage PATH] compare-v2 --mode single --run RUN --v2-maps DIR [--tile T ...] [-c CONFIG]
 """
 from __future__ import annotations
 
@@ -106,6 +107,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--run", required=True, help="run id of the trained model")
     sp.add_argument("--tile", dest="tiles", type=_tile, action="append",
                     help="holdout tile to evaluate (repeatable); default: all holdout tiles")
+
+    sp = sub.add_parser("compare-v2", help="Score existing v2 class maps against the v3 labels next to a v3 run, "
+                                           "on collapsed classes (building + other_human_made = human_made)")
+    sp.add_argument("-c", "--config", type=Path, default=DEFAULT_CONFIG)
+    sp.add_argument("--mode", choices=MODES, required=True)
+    sp.add_argument("--run", required=True, help="run id of the trained v3 model")
+    sp.add_argument("--v2-maps", type=Path, required=True,
+                    help="folder with v2 class maps named <tile>_<YYYYMM>*class*.tif (searched recursively)")
+    sp.add_argument("--tile", dest="tiles", type=_tile, action="append",
+                    help="holdout tile to compare (repeatable); default: all holdout tiles")
     return p
 
 
@@ -228,6 +239,27 @@ def run_evaluate(cfg: Config, args: argparse.Namespace) -> int:
     return 0 if rep["passed"] else 1
 
 
+def run_compare_v2(cfg: Config, args: argparse.Namespace) -> int:
+    from .compare_v2 import CLASSES, compare_v2
+    from .paths import evaluation_path
+
+    rep = compare_v2(cfg, args.run, args.v2_maps, args.tiles, args.mode)
+    f = lambda v: "-" if v is None else f"{v:.3f}"  # noqa: E731
+    for tile, t in {**rep["tiles"], "all holdout tiles": rep["overall"]}.items():
+        a, b = (t["v2"], t["v3"])
+        print(f"{tile}: macro-F1 v2 {f(a['macro_f1'])} v3 {f(b['macro_f1'])}")
+        for c in CLASSES:
+            x, y = a["classes"][c], b["classes"][c]
+            if "insufficient" in (x["status"], y["status"]):
+                print(f"  {c}: insufficient")
+            else:
+                print(f"  {c}: precision v2 {f(x['precision'])} v3 {f(y['precision'])}, F1 v2 {f(x['f1'])} v3 {f(y['f1'])}")
+        if t.get("missing_months"):
+            print(f"  missing v2 maps (not scored): {', '.join(t['missing_months'])}")
+    print(f"report: {evaluation_path(rep['run'], '.v2-comparison.json')} , {evaluation_path(rep['run'], '.v2-comparison.md')}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(args.verbose)
@@ -243,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "predict":
             if args.tile not in cfg.tiles.all or args.month not in cfg.window.months():
                 raise ValueError(f"{args.tile} {args.month} is not a tile-month of the config")
-        elif args.command == "evaluate":
+        elif args.command in ("evaluate", "compare-v2"):
             bad = [t for t in args.tiles or [] if t not in cfg.tiles.holdout]
             if bad:
                 raise ValueError(f"not holdout tiles of the config: {bad}")
@@ -259,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
            ("osm", "fetch"): run_osm_fetch, ("labels", "build"): run_labels_build,
            ("labels", "report"): run_labels_report,
            ("sample", None): run_sample, ("train", None): run_train, ("predict", None): run_predict,
-           ("evaluate", None): run_evaluate}[(args.command, getattr(args, "action", None))]
+           ("evaluate", None): run_evaluate, ("compare-v2", None): run_compare_v2}[(args.command, getattr(args, "action", None))]
     try:
         return run(cfg, args)
     except ExtractsNotFetched as e:
