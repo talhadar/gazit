@@ -126,3 +126,13 @@ def label_meta_path(tile: str) -> Ref:
 
 def label_preview_path(tile: str) -> Ref:
     return label_path(tile).with_suffix(".preview.png")
+
+
+def label_report_path(suffix: str = ".json") -> Ref:
+    """The label coverage report (``.json`` machine-readable, ``.md`` human-readable)."""
+    return artifact("labels", f"report/label_report{suffix}")
+
+
+def label_report_preview_path(tile: str, n: int) -> Ref:
+    """Preview of the tile's ``n``-th most class-diverse window (imagery | labels | fractions | SCL water share)."""
+    return artifact("labels", f"report/{tile}/{tile}_window{n}.png")

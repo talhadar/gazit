@@ -4,6 +4,7 @@
     landcover-v3 [--storage PATH] composites check [-c CONFIG] [--tile T ...] [--month YYYY-MM ...]
     landcover-v3 [--storage PATH] osm fetch [-c CONFIG]
     landcover-v3 [--storage PATH] labels build [-c CONFIG] [--tile T ...] [--force]
+    landcover-v3 [--storage PATH] labels report [-c CONFIG] [--tile T ...]
 """
 from __future__ import annotations
 
@@ -71,6 +72,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--tile", dest="tiles", type=_tile, action="append",
                     help="restrict to this tile (repeatable); default: all tiles of the config")
     sp.add_argument("--force", action="store_true", help="rebuild even if up to date")
+    sp = lsub.add_parser("report", help="Label coverage report (JSON + Markdown) and previews of built label rasters")
+    sp.add_argument("-c", "--config", type=Path, default=DEFAULT_CONFIG)
+    sp.add_argument("--tile", dest="tiles", type=_tile, action="append",
+                    help="restrict to this tile (repeatable); default: all tiles of the config")
     return p
 
 
@@ -139,6 +144,16 @@ def run_labels_build(cfg: Config, args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def run_labels_report(cfg: Config, args: argparse.Namespace) -> int:
+    from .paths import label_report_path
+    from .report import render_markdown, write_report
+
+    rep = write_report(cfg, args.tiles)
+    print(render_markdown(rep))
+    print(f"report: {label_report_path('.json')} , {label_report_path('.md')}")
+    return 1 if any(t["status"] != "ok" for t in rep["tiles"]) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(args.verbose)
@@ -160,7 +175,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     from .osm import ExtractsNotFetched
     run = {("composites", "build"): run_composites_build, ("composites", "check"): run_composites_check,
-           ("osm", "fetch"): run_osm_fetch, ("labels", "build"): run_labels_build}[(args.command, args.action)]
+           ("osm", "fetch"): run_osm_fetch, ("labels", "build"): run_labels_build,
+           ("labels", "report"): run_labels_report}[(args.command, args.action)]
     try:
         return run(cfg, args)
     except ExtractsNotFetched as e:

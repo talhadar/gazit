@@ -45,6 +45,7 @@ to backfill it.
 v3/run.sh osm fetch                  # download + pin the Geofabrik extracts of configs/v3.yaml (osm.date, osm.regions)
 v3/run.sh labels build               # per tile: label raster + meta + preview (needs a composite for the tile grid)
 v3/run.sh labels build --tile 36SYC --force
+v3/run.sh labels report              # labels/report/label_report.{json,md} + previews of the most class-diverse windows
 ```
 
 `osm fetch` downloads each dated extract (`<region>-261201.osm.pbf`) once, verifies it against Geofabrik's published
@@ -106,3 +107,18 @@ Untagged pixels stay unlabelled (`255`; there is no 'other' fallback). 'Other' c
 other_human_made > agricultural > other > partial > unlabelled. Band 6 is the other coverage in percent (after exclusion
 and clearance); the preview shows it in olive. Features are cached per tile in `osm/features/<tile>/other-<key>.json`
 (the key ignores `clearance_m`). The static raster plus the monthly water overlay feed every mode.
+
+## Label coverage report
+
+`labels report [--tile T ...]` reads the built label rasters and writes `labels/report/label_report.json` (machine
+readable) and `label_report.md` (also printed): per tile the pixel count of each class, the partial and unlabelled
+shares, the label fingerprint, the pinned OSM extracts, the thresholds, and the monthly water counts. Tiles whose
+label raster is missing or stale are listed as such and make the command exit 1.
+
+`labels.min_class_pixels` (default 1000) is applied per tile and class. Water counts as its peak monthly pixel count
+(OSM water pixels if no SCL sidecar exists yet). A class below it is excluded from a training tile's samples
+(`training_samples_from` lists the rest) and reported as INSUFFICIENT for a holdout tile.
+
+Previews (`labels/report/<tile>/<tile>_window<N>.png`): the `report.preview_windows` windows of `report.window_px`
+pixels with the highest class diversity (entropy of the labelled classes x labelled share), each as four panels:
+imagery | labels over imagery | coverage fractions | SCL water share (first window month with a composite).

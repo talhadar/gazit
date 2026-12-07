@@ -92,3 +92,7 @@ labels:
       water: [intermittent, seasonal, wastewater, salt_pool, basin]
       intermittent: ["yes"]
       seasonal: ["yes", spring, summer, autumn, winter, wet_season, dry_season]
+  min_class_pixels: 1000   # fewer pixels of a class in a tile: a training tile gives no samples of it; a holdout tile reports it "insufficient"
+report:
+  preview_windows: 3       # most class-diverse windows previewed per tile
+  window_px: 512           # window side in 10 m pixels

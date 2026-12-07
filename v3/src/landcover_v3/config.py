@@ -324,6 +324,27 @@ class Labels(_Strict):
     agricultural: AgriculturalRule = AgriculturalRule()
     other: OtherRule = OtherRule()
     water: WaterRule = WaterRule()
+    min_class_pixels: int = 1000     # a class with fewer pixels in a tile: no samples (train) / "insufficient" (holdout)
+
+    @field_validator("min_class_pixels")
+    @classmethod
+    def _min_class_pixels(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError("min_class_pixels must be >= 0")
+        return v
+
+
+class ReportRule(_Strict):
+    """Previews of the label coverage report: the ``preview_windows`` most class-diverse windows of each tile."""
+    preview_windows: int = 3
+    window_px: int = 512             # side of a preview window in 10 m pixels
+
+    @field_validator("preview_windows", "window_px")
+    @classmethod
+    def _positive(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("must be >= 1")
+        return v
 
 
 class Config(_Strict):
@@ -332,6 +353,7 @@ class Config(_Strict):
     compositing: Compositing
     osm: Osm = Osm()
     labels: Labels = Labels()
+    report: ReportRule = ReportRule()
 
     def tile_months(self, tiles: list[str] | None = None,
                     months: list[tuple[int, int]] | None = None) -> list[tuple[str, int, int]]:
