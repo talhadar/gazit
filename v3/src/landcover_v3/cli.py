@@ -2,6 +2,8 @@
 
     landcover-v3 [--storage PATH] composites build [-c CONFIG] [--tile T ...] [--month YYYY-MM ...]
     landcover-v3 [--storage PATH] composites check [-c CONFIG] [--tile T ...] [--month YYYY-MM ...]
+    landcover-v3 [--storage PATH] osm fetch [-c CONFIG]
+    landcover-v3 [--storage PATH] labels build [-c CONFIG] [--tile T ...] [--force]
 """
 from __future__ import annotations
 
@@ -56,6 +58,19 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "build":
             sp.add_argument("--keep-raw", action="store_true", help="keep raw band downloads")
             sp.add_argument("--profile", help="CDSE credentials profile (default: CDSE_S3_* env vars / .env)")
+
+    osm = sub.add_parser("osm", help="Pinned OpenStreetMap extracts")
+    osub = osm.add_subparsers(dest="action", required=True)
+    sp = osub.add_parser("fetch", help="Download and pin the Geofabrik extracts (no re-download once pinned)")
+    sp.add_argument("-c", "--config", type=Path, default=DEFAULT_CONFIG)
+
+    lab = sub.add_parser("labels", help="OSM label rasters")
+    lsub = lab.add_subparsers(dest="action", required=True)
+    sp = lsub.add_parser("build", help="Write the label raster and preview of each tile (needs `osm fetch`)")
+    sp.add_argument("-c", "--config", type=Path, default=DEFAULT_CONFIG)
+    sp.add_argument("--tile", dest="tiles", type=_tile, action="append",
+                    help="restrict to this tile (repeatable); default: all tiles of the config")
+    sp.add_argument("--force", action="store_true", help="rebuild even if up to date")
     return p
 
 
@@ -87,6 +102,35 @@ def run_composites_check(cfg: Config, args: argparse.Namespace) -> int:
     return 0 if res.ok else 1
 
 
+def run_osm_fetch(cfg: Config, args: argparse.Namespace) -> int:
+    from .osm import fetch_extracts
+
+    for e in fetch_extracts(cfg):
+        print(f"{e.region} {e.date} sha256={e.sha256}")
+    return 0
+
+
+def run_labels_build(cfg: Config, args: argparse.Namespace) -> int:
+    from .labels import build_tile_labels, label_fingerprint
+    from .osm import ensure_building_features, pinned_extracts
+
+    tiles = args.tiles or cfg.tiles.all
+    extracts = pinned_extracts(cfg)
+    print(f"label fingerprint {label_fingerprint(cfg, extracts)}")
+    ensure_building_features(cfg, tiles, extracts)   # one pass per extract for all tiles still uncached
+    failed = 0
+    for tile in tiles:
+        try:
+            r = build_tile_labels(cfg, tile, force=args.force)
+        except FileNotFoundError as e:   # no composite yet: no tile grid
+            print(f"{tile}: {e}", file=sys.stderr)
+            failed += 1
+            continue
+        print(f"{tile}: up to date" if r.skipped else
+              f"{tile}: {r.building_px} building px, {r.partial_px} partial px")
+    return 1 if failed else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(args.verbose)
@@ -95,14 +139,25 @@ def main(argv: list[str] | None = None) -> int:
     try:
         storage()
         cfg = load_config(args.config)
-        items = cfg.tile_months(args.tiles, args.months)  # validates --tile / --month against the config
+        if args.command == "composites":  # validates --tile / --month against the config
+            if not cfg.tile_months(args.tiles, args.months):
+                print("error: nothing selected", file=sys.stderr)
+                return 2
+        elif args.command == "labels":
+            unknown = [t for t in args.tiles or [] if t not in cfg.tiles.all]
+            if unknown:
+                raise ValueError(f"tiles not in the config: {unknown}")
     except Exception as e:  # no/forbidden storage, invalid or missing config, bad selection
         print(f"error: {e}", file=sys.stderr)
         return 2
-    if not items:
-        print("error: nothing selected", file=sys.stderr)
+    from .osm import ExtractsNotFetched
+    run = {("composites", "build"): run_composites_build, ("composites", "check"): run_composites_check,
+           ("osm", "fetch"): run_osm_fetch, ("labels", "build"): run_labels_build}[(args.command, args.action)]
+    try:
+        return run(cfg, args)
+    except ExtractsNotFetched as e:
+        print(f"error: {e}", file=sys.stderr)
         return 2
-    return {"build": run_composites_build, "check": run_composites_check}[args.action](cfg, args)
 
 
 if __name__ == "__main__":

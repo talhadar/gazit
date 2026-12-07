@@ -12,6 +12,8 @@ dependencies = [
     "requests>=2.31",
     "shapely>=2.2.0",
     "python-dotenv>=1.2.4",
+    "osmium>=4.3.2",
+    "pyproj>=3.7.2",
 ]
 
 [project.scripts]

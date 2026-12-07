@@ -11,3 +11,12 @@ compositing:               # same SCL classes and dilation as v1/v2
   scl_valid: [2, 4, 5, 6, 7, 11]
   dilate_classes: [3, 8, 9]
   dilation_px_20m: 2
+osm:                       # Geofabrik extracts pinned to a dated snapshot (no API key needed)
+  date: "2026-12-01"
+  regions: [africa/egypt, africa/sudan, asia/israel-and-palestine, asia/jordan, asia/lebanon, asia/syria,
+            asia/iraq, asia/iran, asia/gcc-states, asia/yemen, europe/turkey]
+labels:
+  building:                # any building=* except these values; coverage >= min_coverage is building
+    exclude_values: ["no", ruins, construction]   # quote "no": bare no is YAML false
+    min_coverage: 0.5
+    supersample: 4

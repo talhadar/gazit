@@ -97,3 +97,32 @@ def composite_stats_path(tile: str, year: int, month: int) -> Ref:
 def composite_water_path(tile: str, year: int, month: int) -> Ref:
     """SCL water-share sidecar: 2 float32 bands (water_share, valid_obs) on the composite's grid."""
     return composite_path(tile, year, month).with_suffix(".water.tif")
+
+
+def osm_extract_path(region: str, date: str) -> Ref:
+    """The pinned Geofabrik extract of ``region`` (e.g. ``asia/jordan``) for ``date`` (YYYY-MM-DD)."""
+    name = region.rsplit("/", 1)[-1]
+    return artifact("osm", f"extracts/{name}-{date}.osm.pbf")
+
+
+def osm_extract_manifest_path(region: str, date: str) -> Ref:
+    """Date, URL, size and checksums recorded when the extract was downloaded."""
+    return osm_extract_path(region, date).with_suffix(".json")
+
+
+def osm_features_path(tile: str, group: str, key: str) -> Ref:
+    """Per-tile cache of the OSM features of ``group`` (clipped to the tile); ``key`` fingerprints the inputs."""
+    return artifact("osm", f"features/{tile}/{group}-{key}.json")
+
+
+def label_path(tile: str) -> Ref:
+    """Static label raster: band 1 = class (see ``labels``), band 2 = building coverage in percent."""
+    return artifact("labels", f"{tile}/{tile}_labels.tif")
+
+
+def label_meta_path(tile: str) -> Ref:
+    return label_path(tile).with_suffix(".json")
+
+
+def label_preview_path(tile: str) -> Ref:
+    return label_path(tile).with_suffix(".preview.png")

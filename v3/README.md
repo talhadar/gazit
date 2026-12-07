@@ -38,3 +38,22 @@ observations. "Valid" uses the compositor's own mask (bad classes + dilated clou
 loaded for the composite, so there are no extra downloads, and the composite itself is unchanged. `check` reports tile-months
 without (or with a malformed) sidecar; a composite lacking its sidecar is rebuilt by `composites build` (identical output)
 to backfill it.
+
+## OSM labels (slice #70: buildings)
+
+```bash
+v3/run.sh osm fetch                  # download + pin the Geofabrik extracts of configs/v3.yaml (osm.date, osm.regions)
+v3/run.sh labels build               # per tile: label raster + meta + preview (needs a composite for the tile grid)
+v3/run.sh labels build --tile 36SYC --force
+```
+
+`osm fetch` downloads each dated extract (`<region>-261201.osm.pbf`) once, verifies it against Geofabrik's published
+md5 and records date, URL, size and sha256 in `osm/extracts/<name>-<date>.osm.json`; re-running downloads nothing.
+Buildings (`building=*` except `no`, `ruins`, `construction`) are parsed once per extract for all tiles still
+uncached and stored per tile in `osm/features/<tile>/buildings-<key>.json` (key = extracts' region/date/sha256 and the
+exclusion list), so rebuilding labels never re-parses an extract.
+
+`labels/<tile>/<tile>_labels.tif`: band 1 = class (`2` building where footprint coverage >= `min_coverage` = 0.5,
+measured on a 4x4 supersample per pixel; `254` partial: 0 < coverage < 0.5, not trained but scored by argmax; `255`
+unlabelled), band 2 = building coverage in percent; the label fingerprint (rules + extract date and checksum) is in the
+raster tags and `.json`, and a tile is rebuilt when it changes. `.preview.png` shows true colour with buildings in red.

@@ -101,10 +101,54 @@ class Compositing(_Strict):
         return self
 
 
+class Osm(_Strict):
+    """The pinned Geofabrik extracts: ``<base_url>/<region>/<name>-<yymmdd>.osm.pbf`` for each region."""
+    date: str = "2026-12-01"
+    base_url: str = "https://download.geofabrik.de"
+    regions: list[str] = []          # e.g. "asia/jordan"; the extract name is the last path segment
+
+    @field_validator("date")
+    @classmethod
+    def _date(cls, v: str) -> str:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            raise ValueError(f"invalid OSM date {v!r}: expected YYYY-MM-DD")
+        return v
+
+    @field_validator("regions")
+    @classmethod
+    def _regions(cls, v: list[str]) -> list[str]:
+        for r in v:
+            if not re.fullmatch(r"[a-z0-9-]+(/[a-z0-9-]+)+", r):
+                raise ValueError(f"invalid Geofabrik region {r!r}: expected e.g. 'asia/jordan'")
+        if len(set(v)) != len(v):
+            raise ValueError("duplicate OSM regions")
+        return v
+
+
+class BuildingRule(_Strict):
+    exclude_values: list[str] = ["no", "ruins", "construction"]   # building=<these> is not a building
+    min_coverage: float = 0.5        # footprint coverage of a pixel at or above which it is "building"
+    supersample: int = 4             # coverage is measured on a supersample x supersample grid per pixel
+
+    @model_validator(mode="after")
+    def _check(self) -> "BuildingRule":
+        if not 0 < self.min_coverage <= 1:
+            raise ValueError("min_coverage must be in (0, 1]")
+        if self.supersample < 1:
+            raise ValueError("supersample must be >= 1")
+        return self
+
+
+class Labels(_Strict):
+    building: BuildingRule = BuildingRule()
+
+
 class Config(_Strict):
     tiles: Tiles
     window: Window
     compositing: Compositing
+    osm: Osm = Osm()
+    labels: Labels = Labels()
 
     def tile_months(self, tiles: list[str] | None = None,
                     months: list[tuple[int, int]] | None = None) -> list[tuple[str, int, int]]:
