@@ -8,6 +8,7 @@
     landcover-v3 [--storage PATH] sample [-c CONFIG] [--tile T ...] [--force]
     landcover-v3 [--storage PATH] train --mode single [-c CONFIG] [--samples KEY]
     landcover-v3 [--storage PATH] predict --mode single --run RUN --tile T --month YYYY-MM [-c CONFIG]
+    landcover-v3 [--storage PATH] evaluate --mode single --run RUN [--tile T ...] [-c CONFIG]
 """
 from __future__ import annotations
 
@@ -98,6 +99,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--run", required=True, help="run id of the trained model")
     sp.add_argument("--tile", required=True, type=_tile)
     sp.add_argument("--month", required=True, type=_month, metavar="YYYY-MM")
+
+    sp = sub.add_parser("evaluate", help="Predict the holdout tiles for every month, score them and check the gates")
+    sp.add_argument("-c", "--config", type=Path, default=DEFAULT_CONFIG)
+    sp.add_argument("--mode", choices=MODES, required=True)
+    sp.add_argument("--run", required=True, help="run id of the trained model")
+    sp.add_argument("--tile", dest="tiles", type=_tile, action="append",
+                    help="holdout tile to evaluate (repeatable); default: all holdout tiles")
     return p
 
 
@@ -203,6 +211,23 @@ def run_predict(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def run_evaluate(cfg: Config, args: argparse.Namespace) -> int:
+    from .evaluate import evaluate_run
+    from .paths import evaluation_path
+
+    rep = evaluate_run(cfg, args.run, args.tiles, args.mode)
+    for tile, t in rep["tiles"].items():
+        print(f"{tile}: macro-F1 {t['macro_f1']:.3f}" if t["macro_f1"] is not None else f"{tile}: macro-F1 -")
+        for k, g in t["gates"].items():
+            v = "-" if g["value"] is None else f"{g['value']:.3f}"
+            print(f"  {k}: {v} (>= {g['threshold']}) {g['status']}")
+        if t["insufficient"]:
+            print(f"  insufficient classes (not scored): {', '.join(t['insufficient'])}")
+    print("PASS" if rep["passed"] else "NOT PASSED")
+    print(f"report: {evaluation_path(rep['run'], '.json')} , {evaluation_path(rep['run'], '.md')}")
+    return 0 if rep["passed"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(args.verbose)
@@ -218,6 +243,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "predict":
             if args.tile not in cfg.tiles.all or args.month not in cfg.window.months():
                 raise ValueError(f"{args.tile} {args.month} is not a tile-month of the config")
+        elif args.command == "evaluate":
+            bad = [t for t in args.tiles or [] if t not in cfg.tiles.holdout]
+            if bad:
+                raise ValueError(f"not holdout tiles of the config: {bad}")
         elif args.command == "labels":
             unknown = [t for t in args.tiles or [] if t not in cfg.tiles.all]
             if unknown:
@@ -229,7 +258,8 @@ def main(argv: list[str] | None = None) -> int:
     run = {("composites", "build"): run_composites_build, ("composites", "check"): run_composites_check,
            ("osm", "fetch"): run_osm_fetch, ("labels", "build"): run_labels_build,
            ("labels", "report"): run_labels_report,
-           ("sample", None): run_sample, ("train", None): run_train, ("predict", None): run_predict}[(args.command, getattr(args, "action", None))]
+           ("sample", None): run_sample, ("train", None): run_train, ("predict", None): run_predict,
+           ("evaluate", None): run_evaluate}[(args.command, getattr(args, "action", None))]
     try:
         return run(cfg, args)
     except ExtractsNotFetched as e:

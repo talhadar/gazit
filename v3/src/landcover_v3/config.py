@@ -375,6 +375,20 @@ class Model(_Strict):
         return v
 
 
+class Evaluation(_Strict):
+    """Acceptance gates, checked on every holdout tile."""
+    macro_f1: float = 0.75
+    building_f1: float = 0.70
+    agri_precision: float = 0.70
+
+    @field_validator("macro_f1", "building_f1", "agri_precision")
+    @classmethod
+    def _unit(cls, v: float) -> float:
+        if not 0 <= v <= 1:
+            raise ValueError("gate thresholds must be in [0, 1]")
+        return v
+
+
 class Config(_Strict):
     tiles: Tiles
     window: Window
@@ -384,6 +398,7 @@ class Config(_Strict):
     report: ReportRule = ReportRule()
     sampling: Sampling = Sampling()
     model: Model = Model()
+    evaluation: Evaluation = Evaluation()
 
     def tile_months(self, tiles: list[str] | None = None,
                     months: list[tuple[int, int]] | None = None) -> list[tuple[str, int, int]]:
