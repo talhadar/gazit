@@ -113,6 +113,7 @@ def run_osm_fetch(cfg: Config, args: argparse.Namespace) -> int:
 def run_labels_build(cfg: Config, args: argparse.Namespace) -> int:
     from .labels import build_tile_labels, label_fingerprint
     from .osm import (TileOutsideCoverage, ensure_agricultural_features, ensure_building_features, ensure_other_features,
+                      ensure_other_natural_features,
                       ensure_water_features, pinned_extracts, uncovered_tiles)
 
     tiles = args.tiles or cfg.tiles.all
@@ -121,6 +122,7 @@ def run_labels_build(cfg: Config, args: argparse.Namespace) -> int:
     ensure_building_features(cfg, tiles, extracts)   # one pass per extract for all tiles still uncached
     ensure_other_features(cfg, tiles, extracts)
     ensure_agricultural_features(cfg, tiles, extracts)
+    ensure_other_natural_features(cfg, tiles, extracts)
     gaps = set(uncovered_tiles(cfg, tiles, extracts))   # reported per tile below; never guess their sea
     ensure_water_features(cfg, [t for t in tiles if t not in gaps], extracts)
     failed = 0
@@ -133,7 +135,7 @@ def run_labels_build(cfg: Config, args: argparse.Namespace) -> int:
             continue
         print(f"{tile}: up to date" if r.skipped else
               f"{tile}: {r.building_px} building px, {r.partial_px} partial px, "
-              f"{r.other_px} other_human_made px, {r.agricultural_px} agricultural px, {r.water_px} OSM water px")
+              f"{r.other_px} other_human_made px, {r.agricultural_px} agricultural px, {r.other_class_px} other px, {r.water_px} OSM water px")
     return 1 if failed else 0
 
 

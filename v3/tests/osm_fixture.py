@@ -45,7 +45,7 @@ def write_pbf(path: Path, buildings: list[tuple[str, list[tuple[float, float]]]]
     nid = 1
     items = [({"building": v}, ring, True) for v, ring in buildings]
     items += [(tags, pts, len(pts) > 2) for tags, pts in features or []]
-    items.append(({"landuse": "meadow"}, square(30, 30, 33, 33), True))
+    items.append(({"landuse": "brownfield"}, square(30, 30, 33, 33), True))
     header = osmium.io.Header()
     if box is not False:     # the extract's header bounding box; default: tile 36RUV's footprint
         x0, y0, x1, y1 = box or tile_footprint("36RUV").buffer(0.01).bounds

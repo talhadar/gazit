@@ -76,8 +76,8 @@ def test_each_listed_tag_is_agricultural_and_unlisted_values_are_not(tmp_path):
     cfg = make_cfg(tmp_path)
     listed = [({"landuse": v}, square(2 + 5 * i, 2, 6 + 5 * i, 6)) for i, v in enumerate(LISTED)]
     unlisted = [({"landuse": v}, square(2 + 5 * i, 10, 6 + 5 * i, 14))
-                for i, v in enumerate(["meadow", "grass", "farmyard", "forest", "residential", "orchard_x"])]
-    pin(tmp_path, cfg, listed + unlisted + [({"natural": "scrub"}, square(2, 20, 6, 24)),
+                for i, v in enumerate(["brownfield", "farmyard", "residential", "orchard_x"])]
+    pin(tmp_path, cfg, listed + unlisted + [({"natural": "water"}, square(2, 20, 6, 24)),
                                             ({"crop": "wheat"}, square(10, 20, 14, 24))])
     lab = read(cfg)
     for i in range(len(LISTED)):

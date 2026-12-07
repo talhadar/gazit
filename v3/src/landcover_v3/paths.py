@@ -116,7 +116,7 @@ def osm_features_path(tile: str, group: str, key: str) -> Ref:
 
 
 def label_path(tile: str) -> Ref:
-    """Static label raster: band 1 = class (see ``labels``), bands 2-5 = building, other_human_made, agricultural, OSM water/sea coverage in percent."""
+    """Static label raster: band 1 = class (see ``labels``), bands 2-6 = building, other_human_made, agricultural, OSM water/sea, other coverage in percent."""
     return artifact("labels", f"{tile}/{tile}_labels.tif")
 
 

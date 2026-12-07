@@ -127,7 +127,7 @@ def test_tagged_areas_are_labelled_and_excluded_landuses_never_are(tmp_path):
         ({"leisure": "pitch"}, square(26, 10, 30, 14)),
         ({"landuse": "military"}, square(2, 16, 6, 20)),
         ({"landuse": "industrial", "military": "barracks"}, square(10, 16, 14, 20)),
-        ({"landuse": "meadow"}, square(18, 16, 22, 20)),
+        ({"landuse": "brownfield"}, square(18, 16, 22, 20)),
     ])
     lab, _ = read(cfg)
     for c0 in (2, 10, 18, 26):

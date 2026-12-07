@@ -21,7 +21,7 @@ from shapely.ops import polygonize, unary_union
 from shapely.strtree import STRtree
 from shapely.validation import make_valid
 
-from .config import AgriculturalRule, Config, Osm, OtherHumanMadeRule, WaterRule
+from .config import AgriculturalRule, Config, Osm, OtherHumanMadeRule, OtherRule, WaterRule
 from .grid import tile_footprint
 from .paths import osm_extract_manifest_path, osm_extract_path, osm_features_path
 
@@ -354,6 +354,78 @@ def tile_agricultural(cfg: Config, tile: str, extracts: list[Extract] | None = N
     ensure_agricultural_features(cfg, [tile], extracts)
     data = osm_features_path(tile, "agricultural", agricultural_key(cfg, extracts)).read_json()
     return [shapely.from_wkb(h) for h in data["wkb"]]
+
+
+# --- other: positive natural / semi-natural areas, minus wetland / beach / salt-flat areas ------------------------------
+
+def other_natural_key(cfg: Config, extracts: list[Extract]) -> str:
+    return _digest([extracts_key(extracts), cfg.labels.other.parse_key()])
+
+
+def _other_natural_geometries(pbf: Path, rule: OtherRule):
+    """Yield ``(is_excluded, geometry)`` for every area carrying a positive or an exclude tag (exclude wins)."""
+    import osmium
+
+    wkb = osmium.geom.WKBFactory()
+    keys = {*rule.tags, *rule.exclude_tags}
+    fp = osmium.FileProcessor(str(pbf)).with_locations().with_areas(osmium.filter.KeyFilter(*keys))
+    for o in fp:
+        if not o.is_area():
+            continue
+        excluded = tags_match(o.tags, rule.exclude_tags)
+        if not excluded and not tags_match(o.tags, rule.tags):
+            continue
+        try:
+            geom = shapely.from_wkb(wkb.create_multipolygon(o))
+        except Exception as e:  # noqa: BLE001  (broken geometry in OSM data)
+            log.debug("skipping area %s: %s", o.id, e)
+            continue
+        if not geom.is_valid:
+            geom = make_valid(geom)
+        if not geom.is_empty:
+            yield excluded, geom
+
+
+def parse_other_natural(pbf: Path, footprints: dict[str, BaseGeometry], rule: OtherRule):
+    """One pass over ``pbf``: per tile ``(positive areas, excluded areas)`` clipped to the footprint (WGS84)."""
+    tiles = list(footprints)
+    tree = STRtree([footprints[t] for t in tiles])
+    out: dict[str, tuple[list[BaseGeometry], list[BaseGeometry]]] = {t: ([], []) for t in tiles}
+    for excluded, geom in _other_natural_geometries(pbf, rule):
+        for i in tree.query(geom, predicate="intersects"):
+            clipped = geom.intersection(footprints[tiles[i]])
+            if not clipped.is_empty:
+                out[tiles[i]][excluded].append(clipped)
+    return out
+
+
+def ensure_other_natural_features(cfg: Config, tiles: list[str], extracts: list[Extract] | None = None) -> None:
+    """Parse the extracts once for every tile without an 'other' cache entry."""
+    extracts = extracts or pinned_extracts(cfg)
+    key = other_natural_key(cfg, extracts)
+    missing = [t for t in tiles if not osm_features_path(t, "other", key).exists()]
+    if not missing:
+        return
+    found: dict[str, tuple[list, list]] = {t: ([], []) for t in missing}
+    footprints = {t: tile_footprint(t) for t in missing}
+    for e in extracts:
+        log.info("parsing %s for natural areas of %d tile(s)", e.region, len(missing))
+        with osm_extract_path(e.region, e.date).read() as pbf:
+            for t, (pos, exc) in parse_other_natural(pbf, footprints, cfg.labels.other).items():
+                found[t][0].extend(pos)
+                found[t][1].extend(exc)
+    for t, (pos, exc) in found.items():
+        osm_features_path(t, "other", key).write_json(
+            {"key": key, "n": len(pos), "n_excluded": len(exc), "wkb": [shapely.to_wkb(g, hex=True) for g in pos],
+             "excluded_wkb": [shapely.to_wkb(g, hex=True) for g in exc]})
+
+
+def tile_other_natural(cfg: Config, tile: str, extracts: list[Extract] | None = None):
+    """The tile's ``(positive areas, excluded areas)`` (WGS84), from the cache (built on first use)."""
+    extracts = extracts or pinned_extracts(cfg)
+    ensure_other_natural_features(cfg, [tile], extracts)
+    data = osm_features_path(tile, "other", other_natural_key(cfg, extracts)).read_json()
+    return [shapely.from_wkb(h) for h in data["wkb"]], [shapely.from_wkb(h) for h in data["excluded_wkb"]]
 
 
 # --- water: tagged areas and the sea (from natural=coastline) --------------------------------------------------------

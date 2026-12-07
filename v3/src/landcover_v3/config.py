@@ -225,6 +225,50 @@ class AgriculturalRule(_Strict):
         return {"tags": self.tags}
 
 
+OTHER_TAGS = {             # positive natural / semi-natural tags: an area carrying any of these is 'other'
+    "natural": ["scrub", "heath", "grassland", "bare_rock", "sand", "scree", "wood"],
+    "landuse": ["meadow", "grass", "forest"],
+    "leisure": ["nature_reserve"],
+    "boundary": ["protected_area", "national_park"],
+}
+OTHER_EXCLUDE_TAGS = {     # areas carrying these are cut out of 'other' (wetland, beach, salt flat), whatever else covers them
+    "natural": ["wetland", "beach", "mud"],
+    "landuse": ["salt_pond"],
+    "wetland": ["*"],
+    "salt": ["yes"],
+}
+
+
+class OtherRule(_Strict):
+    """'other' only from positive tags; untagged pixels stay unlabelled. Lowest precedence, and cleared near other classes."""
+    tags: dict[str, list[str]] = OTHER_TAGS
+    exclude_tags: dict[str, list[str]] = OTHER_EXCLUDE_TAGS
+    clearance_m: float = 20          # 'other' pixels this close to a building / other_human_made / agricultural area are unlabelled
+    min_coverage: float = 0.5
+    supersample: int = 4
+
+    @field_validator("tags")
+    @classmethod
+    def _tags(cls, v: dict[str, list[str]]) -> dict[str, list[str]]:
+        if not v or any(not values for values in v.values()):
+            raise ValueError("other tags need at least one key, each with at least one value")
+        return v
+
+    @model_validator(mode="after")
+    def _check(self) -> "OtherRule":
+        if not 0 < self.min_coverage <= 1:
+            raise ValueError("min_coverage must be in (0, 1]")
+        if self.supersample < 1:
+            raise ValueError("supersample must be >= 1")
+        if self.clearance_m < 0:
+            raise ValueError("clearance_m must be >= 0")
+        return self
+
+    def parse_key(self) -> dict:
+        """The parts of the rule that decide which OSM features are extracted (not how they are rasterised)."""
+        return {"tags": self.tags, "exclude_tags": self.exclude_tags}
+
+
 WATER_TAGS = {             # an area carrying any of these tag values is OSM water (the coastline gives the sea)
     "natural": ["water", "bay"],
     "waterway": ["riverbank"],
@@ -278,6 +322,7 @@ class Labels(_Strict):
     building: BuildingRule = BuildingRule()
     other_human_made: OtherHumanMadeRule = OtherHumanMadeRule()
     agricultural: AgriculturalRule = AgriculturalRule()
+    other: OtherRule = OtherRule()
     water: WaterRule = WaterRule()
 
 

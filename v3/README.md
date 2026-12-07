@@ -39,7 +39,7 @@ loaded for the composite, so there are no extra downloads, and the composite its
 without (or with a malformed) sidecar; a composite lacking its sidecar is rebuilt by `composites build` (identical output)
 to backfill it.
 
-## OSM labels (slices #70 buildings, #71 other_human_made, #72 agricultural, #73 water)
+## OSM labels (slices #70 buildings, #71 other_human_made, #72 agricultural, #73 water, #74 other)
 
 ```bash
 v3/run.sh osm fetch                  # download + pin the Geofabrik extracts of configs/v3.yaml (osm.date, osm.regions)
@@ -94,3 +94,15 @@ water and share >= `scl_only_min_share` (0.7) -> unlabelled; else the static cla
 
 A tile whose footprint is not inside the union of the extracts' header bounding boxes fails (`TileOutsideCoverage`;
 `labels build` reports it and continues) instead of guessing its sea.
+
+### other (class 4)
+
+Configured under `labels.other` (all of it is in the label fingerprint): `tags` (positive natural / semi-natural areas:
+natural scrub, heath, grassland, bare_rock, sand, scree, wood; landuse meadow, grass, forest; leisure=nature_reserve;
+boundary protected_area, national_park), `exclude_tags` (natural wetland/beach/mud, landuse=salt_pond, wetland=*, salt=yes:
+these areas are cut out of 'other' even inside a reserve), `clearance_m` (20), `min_coverage` (0.5) and `supersample` (4).
+Untagged pixels stay unlabelled (`255`; there is no 'other' fallback). 'Other' coverage is zeroed for any pixel within
+`clearance_m` of a building, other_human_made or agricultural area. Final precedence: water (monthly overlay) > building >
+other_human_made > agricultural > other > partial > unlabelled. Band 6 is the other coverage in percent (after exclusion
+and clearance); the preview shows it in olive. Features are cached per tile in `osm/features/<tile>/other-<key>.json`
+(the key ignores `clearance_m`). The static raster plus the monthly water overlay feed every mode.
