@@ -110,7 +110,8 @@ def test_changed_extract_invalidates_the_feature_cache(tmp_path, monkeypatch):
 def test_classify_applies_threshold_and_marks_partial_pixels():
     default = Config.model_fields["labels"].default
     cov = np.array([[0.0, 0.01, 0.49], [0.5, 0.75, 1.0]], np.float32)
-    assert labels.classify(cov, np.zeros_like(cov), default.building, default.other_human_made).tolist() == [
+    assert labels.classify(cov, np.zeros_like(cov), np.zeros_like(cov), default.building,
+                           default.other_human_made, default.agricultural).tolist() == [
         [labels.UNLABELLED, labels.PARTIAL, labels.PARTIAL], [labels.BUILDING] * 3]
 
 

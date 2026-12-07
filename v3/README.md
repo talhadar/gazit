@@ -39,7 +39,7 @@ loaded for the composite, so there are no extra downloads, and the composite its
 without (or with a malformed) sidecar; a composite lacking its sidecar is rebuilt by `composites build` (identical output)
 to backfill it.
 
-## OSM labels (slices #70 buildings, #71 other_human_made)
+## OSM labels (slices #70 buildings, #71 other_human_made, #72 agricultural)
 
 ```bash
 v3/run.sh osm fetch                  # download + pin the Geofabrik extracts of configs/v3.yaml (osm.date, osm.regions)
@@ -69,3 +69,11 @@ leisure=pitch, military=*: an element carrying one of these never produces the c
 (0.5) and `supersample` (4). Features are cached per tile in `osm/features/<tile>/other_human_made-<key>.json` (one extra
 pass per extract). Precedence in band 1: building > other_human_made > partial (`254`: any coverage > 0 but below its
 threshold) > unlabelled. Band 3 is the other_human_made coverage in percent; the preview shows it in orange.
+
+### agricultural (class 1)
+
+Configured under `labels.agricultural` (all of it is in the label fingerprint): `tags` (`landuse` farmland, orchard,
+vineyard, greenhouse_horticulture, plant_nursery, allotments; orchards are agricultural by decision, while meadow, grass,
+farmyard and any other unlisted value never produce the class), `min_coverage` (0.5) and `supersample` (4). Features are
+cached per tile in `osm/features/<tile>/agricultural-<key>.json`. Precedence in band 1: building > other_human_made >
+agricultural > partial > unlabelled. Band 4 is the agricultural coverage in percent; the preview shows it in green.

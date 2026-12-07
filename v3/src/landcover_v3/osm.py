@@ -19,7 +19,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.strtree import STRtree
 from shapely.validation import make_valid
 
-from .config import Config, Osm, OtherHumanMadeRule
+from .config import AgriculturalRule, Config, Osm, OtherHumanMadeRule
 from .grid import tile_footprint
 from .paths import osm_extract_manifest_path, osm_extract_path, osm_features_path
 
@@ -286,3 +286,69 @@ def tile_other_human_made(cfg: Config, tile: str, extracts: list[Extract] | None
     data = osm_features_path(tile, "other_human_made", other_key(cfg, extracts)).read_json()
     return ([shapely.from_wkb(h) for h in data["areas"]],
             [(w, shapely.from_wkb(h)) for w, h in data["lines"]])
+
+
+# --- agricultural: tagged areas ------------------------------------------------------------------------------------
+
+def agricultural_key(cfg: Config, extracts: list[Extract]) -> str:
+    return _digest([extracts_key(extracts), cfg.labels.agricultural.parse_key()])
+
+
+def _agricultural_geometries(pbf: Path, rule: AgriculturalRule):
+    """Yield the WGS84 geometry of every area carrying one of the rule's tag values."""
+    import osmium
+
+    wkb = osmium.geom.WKBFactory()
+    fp = osmium.FileProcessor(str(pbf)).with_locations().with_areas(osmium.filter.KeyFilter(*rule.tags))
+    for o in fp:
+        if not o.is_area() or not tags_match(o.tags, rule.tags):
+            continue
+        try:
+            geom = shapely.from_wkb(wkb.create_multipolygon(o))
+        except Exception as e:  # noqa: BLE001  (broken geometry in OSM data)
+            log.debug("skipping area %s: %s", o.id, e)
+            continue
+        if not geom.is_valid:
+            geom = make_valid(geom)
+        if not geom.is_empty:
+            yield geom
+
+
+def parse_agricultural(pbf: Path, footprints: dict[str, BaseGeometry], rule: AgriculturalRule) -> dict[str, list[BaseGeometry]]:
+    """One pass over ``pbf``: its agricultural areas, clipped to each footprint (WGS84)."""
+    tiles = list(footprints)
+    tree = STRtree([footprints[t] for t in tiles])
+    out: dict[str, list[BaseGeometry]] = {t: [] for t in tiles}
+    for geom in _agricultural_geometries(pbf, rule):
+        for i in tree.query(geom, predicate="intersects"):
+            clipped = geom.intersection(footprints[tiles[i]])
+            if not clipped.is_empty:
+                out[tiles[i]].append(clipped)
+    return out
+
+
+def ensure_agricultural_features(cfg: Config, tiles: list[str], extracts: list[Extract] | None = None) -> None:
+    """Parse the extracts once for every tile without an agricultural cache entry."""
+    extracts = extracts or pinned_extracts(cfg)
+    key = agricultural_key(cfg, extracts)
+    missing = [t for t in tiles if not osm_features_path(t, "agricultural", key).exists()]
+    if not missing:
+        return
+    found: dict[str, list[BaseGeometry]] = {t: [] for t in missing}
+    footprints = {t: tile_footprint(t) for t in missing}
+    for e in extracts:
+        log.info("parsing %s for agricultural areas of %d tile(s)", e.region, len(missing))
+        with osm_extract_path(e.region, e.date).read() as pbf:
+            for t, geoms in parse_agricultural(pbf, footprints, cfg.labels.agricultural).items():
+                found[t].extend(geoms)
+    for t, geoms in found.items():
+        osm_features_path(t, "agricultural", key).write_json(
+            {"key": key, "n": len(geoms), "wkb": [shapely.to_wkb(g, hex=True) for g in geoms]})
+
+
+def tile_agricultural(cfg: Config, tile: str, extracts: list[Extract] | None = None) -> list[BaseGeometry]:
+    """The tile's agricultural areas (WGS84), from the cache (built on first use)."""
+    extracts = extracts or pinned_extracts(cfg)
+    ensure_agricultural_features(cfg, [tile], extracts)
+    data = osm_features_path(tile, "agricultural", agricultural_key(cfg, extracts)).read_json()
+    return [shapely.from_wkb(h) for h in data["wkb"]]

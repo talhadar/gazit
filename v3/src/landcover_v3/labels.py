@@ -1,10 +1,10 @@
 """Static per-tile label rasters from OSM.
 
-This slice labels buildings and other_human_made. Band 1 holds the class: ``BUILDING`` where the building
+This slice labels buildings, other_human_made and agricultural. Band 1 holds the class: ``BUILDING`` where the building
 coverage of the pixel is at least its ``min_coverage``; else ``OTHER_HUMAN_MADE`` where the coverage of buffered
-roads/rail/runways and tagged areas is at least its ``min_coverage`` (building wins on overlap); else ``PARTIAL``
-where either coverage is above 0 (mixed pixel: not trained, but still scored by argmax); ``UNLABELLED`` everywhere
-else (not trained, not scored). Bands 2 and 3 are the building and other_human_made coverage in percent, measured
+roads/rail/runways and tagged areas is at least its ``min_coverage`` (building wins on overlap); else ``AGRICULTURAL``
+where the coverage of agricultural areas is at least its ``min_coverage``; else ``PARTIAL`` where any coverage is above 0 (mixed pixel: not trained, but still scored by argmax); ``UNLABELLED`` everywhere
+else (not trained, not scored). Bands 2, 3 and 4 are the building, other_human_made and agricultural coverage in percent, measured
 on a ``supersample`` x ``supersample`` grid per pixel. The label fingerprint covers the rules
 and the identity (region, date, sha256) of the OSM extracts.
 """
@@ -23,18 +23,19 @@ from rasterio.transform import Affine
 from rasterio.windows import Window
 from shapely.strtree import STRtree
 
-from .config import BuildingRule, Config, OtherHumanMadeRule
-from .osm import Extract, _digest, extracts_key, pinned_extracts, tile_buildings, tile_other_human_made
+from .config import AgriculturalRule, BuildingRule, Config, OtherHumanMadeRule
+from .osm import Extract, _digest, extracts_key, pinned_extracts, tile_agricultural, tile_buildings, tile_other_human_made
 from .grid import tile_epsg
 from .paths import composite_path, label_meta_path, label_path, label_preview_path
 
 log = logging.getLogger("landcover_v3.labels")
 
+AGRICULTURAL = 1
 BUILDING = 2
 OTHER_HUMAN_MADE = 3
 PARTIAL = 254
 UNLABELLED = 255
-SCHEMA = 2
+SCHEMA = 3
 STRIP_ROWS = 256       # output rows processed at a time (STRIP_ROWS * supersample * width bytes of mask)
 
 
@@ -43,14 +44,16 @@ def label_fingerprint(cfg: Config, extracts: list[Extract] | None = None) -> str
     extracts = extracts or pinned_extracts(cfg)
     return _digest({"schema": SCHEMA, "building": cfg.labels.building.model_dump(mode="json"),
                     "other_human_made": cfg.labels.other_human_made.model_dump(mode="json"),
+                    "agricultural": cfg.labels.agricultural.model_dump(mode="json"),
                     "extracts": extracts_key(extracts)})
 
 
-def classify(building: np.ndarray, other: np.ndarray, building_rule: BuildingRule,
-             other_rule: OtherHumanMadeRule) -> np.ndarray:
-    """Coverage fractions (0..1) -> label codes; precedence building > other_human_made > partial."""
+def classify(building: np.ndarray, other: np.ndarray, agri: np.ndarray, building_rule: BuildingRule,
+             other_rule: OtherHumanMadeRule, agri_rule: AgriculturalRule) -> np.ndarray:
+    """Coverage fractions (0..1) -> label codes; precedence building > other_human_made > agricultural > partial."""
     out = np.full(building.shape, UNLABELLED, np.uint8)
-    out[(building > 0) | (other > 0)] = PARTIAL
+    out[(building > 0) | (other > 0) | (agri > 0)] = PARTIAL
+    out[agri >= agri_rule.min_coverage] = AGRICULTURAL
     out[other >= other_rule.min_coverage] = OTHER_HUMAN_MADE
     out[building >= building_rule.min_coverage] = BUILDING
     return out
@@ -81,6 +84,7 @@ class LabelResult:
     building_px: int = 0
     partial_px: int = 0
     other_px: int = 0
+    agricultural_px: int = 0
 
 
 def tile_grid(tile: str, cfg: Config) -> tuple[Affine, object, tuple[int, int]]:
@@ -111,21 +115,27 @@ def build_tile_labels(cfg: Config, tile: str, force: bool = False) -> LabelResul
     tree = STRtree(geoms) if geoms else None
     rule, orule = cfg.labels.building, cfg.labels.other_human_made
     areas, lines = tile_other_human_made(cfg, tile, extracts)
+    arule = cfg.labels.agricultural
+    ageoms = [project(g) for g in tile_agricultural(cfg, tile, extracts)]
+    atree = STRtree(ageoms) if ageoms else None
     ogeoms = [project(g) for g in areas] + [project(g).buffer(wd / 2, cap_style="flat") for wd, g in lines]
     otree = STRtree(ogeoms) if ogeoms else None
-    n_build = n_part = n_other = 0
-    profile = dict(driver="GTiff", height=h, width=w, count=3, dtype="uint8", crs=crs, transform=transform,
+    n_build = n_part = n_other = n_agri = 0
+    profile = dict(driver="GTiff", height=h, width=w, count=4, dtype="uint8", crs=crs, transform=transform,
                    nodata=UNLABELLED, tiled=True, blockxsize=256, blockysize=256, compress="deflate")
     with out_ref.write() as staged, rasterio.open(staged, "w", **profile) as dst:
         dst.set_band_description(1, "label")
         dst.set_band_description(2, "building_coverage_pct")
         dst.set_band_description(3, "other_human_made_coverage_pct")
+        dst.set_band_description(4, "agricultural_coverage_pct")
         dst.update_tags(fingerprint=fp, schema=str(SCHEMA))
         for row0 in range(0, h, STRIP_ROWS):
             rows = min(STRIP_ROWS, h - row0)
             cov = strip_coverage(geoms, tree, transform, row0, rows, w, rule.supersample)
             ocov = strip_coverage(ogeoms, otree, transform, row0, rows, w, orule.supersample)
-            lab = classify(cov, ocov, rule, orule)
+            acov = strip_coverage(ageoms, atree, transform, row0, rows, w, arule.supersample)
+            lab = classify(cov, ocov, acov, rule, orule, arule)
+            n_agri += int((lab == AGRICULTURAL).sum())
             n_build += int((lab == BUILDING).sum())
             n_other += int((lab == OTHER_HUMAN_MADE).sum())
             n_part += int((lab == PARTIAL).sum())
@@ -133,25 +143,30 @@ def build_tile_labels(cfg: Config, tile: str, force: bool = False) -> LabelResul
             dst.write(lab, 1, window=win)
             dst.write(np.rint(cov * 100).astype(np.uint8), 2, window=win)
             dst.write(np.rint(ocov * 100).astype(np.uint8), 3, window=win)
+            dst.write(np.rint(acov * 100).astype(np.uint8), 4, window=win)
     meta_ref.write_json({"tile": tile, "fingerprint": fp, "building_px": n_build, "partial_px": n_part,
-                         "other_human_made_px": n_other, "n_footprints": len(geoms),
+                         "other_human_made_px": n_other, "agricultural_px": n_agri,
+                         "n_agricultural_areas": len(ageoms), "n_footprints": len(geoms),
                          "n_other_areas": len(areas), "n_other_lines": len(lines), "shape": [h, w],
                          "osm": [{"region": e.region, "date": e.date, "sha256": e.sha256} for e in extracts],
                          "rule": rule.model_dump(mode="json"),
-                         "other_human_made_rule": orule.model_dump(mode="json")}, indent=2)
+                         "other_human_made_rule": orule.model_dump(mode="json"),
+                         "agricultural_rule": arule.model_dump(mode="json")}, indent=2)
     write_preview(cfg, tile)
-    log.info("%s: %d building px, %d partial px, %d other_human_made px, %d footprints", tile, n_build, n_part,
-             n_other, len(geoms))
-    return LabelResult(tile, fp, skipped=False, building_px=n_build, partial_px=n_part, other_px=n_other)
+    log.info("%s: %d building px, %d partial px, %d other_human_made px, %d agricultural px, %d footprints", tile,
+             n_build, n_part, n_other, n_agri, len(geoms))
+    return LabelResult(tile, fp, skipped=False, building_px=n_build, partial_px=n_part, other_px=n_other,
+                       agricultural_px=n_agri)
 
 
 def write_preview(cfg: Config, tile: str, factor: int = 10) -> None:
-    """PNG: the composite's true colour (decimated by ``factor``) with building coverage in red and other_human_made in orange."""
+    """PNG: the composite's true colour (decimated by ``factor``) with building coverage in red, other_human_made in orange and agricultural in green."""
     comp = next(r for y, m in cfg.window.months() if (r := composite_path(tile, y, m)).exists())
     with label_path(tile).read() as lp, rasterio.open(lp) as lab:
         shape = (lab.height // factor, lab.width // factor)
         cov = lab.read(2, out_shape=shape, resampling=Resampling.average).astype(np.float32) / 100
         ocov = lab.read(3, out_shape=shape, resampling=Resampling.average).astype(np.float32) / 100
+        acov = lab.read(4, out_shape=shape, resampling=Resampling.average).astype(np.float32) / 100
     with comp.read() as cp, rasterio.open(cp) as ds:
         names = list(ds.descriptions)
         idx = [names.index(b) + 1 for b in ("B04", "B03", "B02")] if "B04" in names else [3, 2, 1]
@@ -164,7 +179,9 @@ def write_preview(cfg: Config, tile: str, factor: int = 10) -> None:
     img = img * (1 - alpha) + red * alpha
     oalpha = np.clip(ocov * 4, 0, 1) * (1 - alpha)        # other_human_made in orange, under buildings
     img = img * (1 - oalpha) + np.array([1.0, 0.6, 0.1], np.float32)[:, None, None] * oalpha
-    img[:, ~valid & (cov == 0) & (ocov == 0)] = 0
+    aalpha = np.clip(acov * 3, 0, 1) * (1 - alpha) * (1 - oalpha)      # agricultural in green, under the others
+    img = img * (1 - aalpha) + np.array([0.2, 0.8, 0.2], np.float32)[:, None, None] * aalpha
+    img[:, ~valid & (cov == 0) & (ocov == 0) & (acov == 0)] = 0
     with label_preview_path(tile).write() as staged, rasterio.open(
             staged, "w", driver="PNG", height=shape[0], width=shape[1], count=3, dtype="uint8") as dst:
         dst.write((img * 255).astype(np.uint8))

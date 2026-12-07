@@ -44,7 +44,7 @@ def write_pbf(path: Path, buildings: list[tuple[str, list[tuple[float, float]]]]
     nid = 1
     items = [({"building": v}, ring, True) for v, ring in buildings]
     items += [(tags, pts, len(pts) > 2) for tags, pts in features or []]
-    items.append(({"landuse": "farmland"}, square(30, 30, 33, 33), True))
+    items.append(({"landuse": "meadow"}, square(30, 30, 33, 33), True))
     with osmium.SimpleWriter(str(path), overwrite=True) as w:
         ways = []
         for tags, pts, closed in items:

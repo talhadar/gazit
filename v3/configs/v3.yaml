@@ -58,3 +58,8 @@ labels:
       amenity: [grave_yard]
       leisure: [pitch]
       military: ["*"]
+  agricultural:            # areas tagged with any of these; building and other_human_made win on overlap
+    min_coverage: 0.5
+    supersample: 4
+    tags:                  # orchards are agricultural (owner decision); meadow, grass and farmyard are not
+      landuse: [farmland, orchard, vineyard, greenhouse_horticulture, plant_nursery, allotments]
