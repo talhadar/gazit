@@ -136,3 +136,16 @@ def label_report_path(suffix: str = ".json") -> Ref:
 def label_report_preview_path(tile: str, n: int) -> Ref:
     """Preview of the tile's ``n``-th most class-diverse window (imagery | labels | fractions | SCL water share)."""
     return artifact("labels", f"report/{tile}/{tile}_window{n}.png")
+
+
+def sample_dir(key: str) -> Ref:
+    """One sample set: ``rows.parquet`` (identity + label), ``<mode>.parquet`` (features per mode), ``manifest.json``."""
+    return artifact("samples", key)
+
+
+def sample_part_path(key: str, tile: str) -> Ref:
+    return artifact("samples", f"{key}/parts/{tile}.parquet")
+
+
+def prediction_path(run: str, tile: str, year: int, month: int) -> Ref:
+    return artifact("predictions", f"{run}/{tile}/{tile}_{year}{month:02d}.tif")

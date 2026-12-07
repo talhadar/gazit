@@ -347,6 +347,34 @@ class ReportRule(_Strict):
         return v
 
 
+class Sampling(_Strict):
+    """Training samples: ``per_class_per_tile`` pixels per class and training tile, spread evenly over the window's months."""
+    seed: int = 42
+    per_class_per_tile: int = 20000
+
+    @field_validator("per_class_per_tile")
+    @classmethod
+    def _positive(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("per_class_per_tile must be >= 1")
+        return v
+
+
+class Model(_Strict):
+    """LightGBM multiclass. The seed comes from ``Sampling.seed``; training is deterministic."""
+    num_rounds: int = 300
+    params: dict[str, float | int | bool | str] = {
+        "learning_rate": 0.1, "num_leaves": 63, "min_data_in_leaf": 50, "feature_fraction": 0.8,
+        "bagging_fraction": 0.8, "bagging_freq": 1, "lambda_l2": 1.0}
+
+    @field_validator("num_rounds")
+    @classmethod
+    def _rounds(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("num_rounds must be >= 1")
+        return v
+
+
 class Config(_Strict):
     tiles: Tiles
     window: Window
@@ -354,6 +382,8 @@ class Config(_Strict):
     osm: Osm = Osm()
     labels: Labels = Labels()
     report: ReportRule = ReportRule()
+    sampling: Sampling = Sampling()
+    model: Model = Model()
 
     def tile_months(self, tiles: list[str] | None = None,
                     months: list[tuple[int, int]] | None = None) -> list[tuple[str, int, int]]:

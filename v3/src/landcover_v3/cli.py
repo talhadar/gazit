@@ -5,6 +5,9 @@
     landcover-v3 [--storage PATH] osm fetch [-c CONFIG]
     landcover-v3 [--storage PATH] labels build [-c CONFIG] [--tile T ...] [--force]
     landcover-v3 [--storage PATH] labels report [-c CONFIG] [--tile T ...]
+    landcover-v3 [--storage PATH] sample [-c CONFIG] [--tile T ...] [--force]
+    landcover-v3 [--storage PATH] train --mode single [-c CONFIG] [--samples KEY]
+    landcover-v3 [--storage PATH] predict --mode single --run RUN --tile T --month YYYY-MM [-c CONFIG]
 """
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .features import MODES
 from .config import Config, load_config, parse_month, validate_tile
 from .logging_setup import setup_logging
 from .paths import V3_ROOT, storage
@@ -76,6 +80,24 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-c", "--config", type=Path, default=DEFAULT_CONFIG)
     sp.add_argument("--tile", dest="tiles", type=_tile, action="append",
                     help="restrict to this tile (repeatable); default: all tiles of the config")
+
+    sp = sub.add_parser("sample", help="Draw the class-balanced training samples (rows + single features)")
+    sp.add_argument("-c", "--config", type=Path, default=DEFAULT_CONFIG)
+    sp.add_argument("--tile", dest="tiles", type=_tile, action="append",
+                    help="training tile to sample (repeatable); default: all training tiles")
+    sp.add_argument("--force", action="store_true", help="redraw even if the sample set exists")
+
+    sp = sub.add_parser("train", help="Train one LightGBM model on a sample set")
+    sp.add_argument("-c", "--config", type=Path, default=DEFAULT_CONFIG)
+    sp.add_argument("--mode", choices=MODES, required=True)
+    sp.add_argument("--samples", help="sample set key (default: the set the config and built labels give)")
+
+    sp = sub.add_parser("predict", help="Predict one tile-month into a 5-class map")
+    sp.add_argument("-c", "--config", type=Path, default=DEFAULT_CONFIG)
+    sp.add_argument("--mode", choices=MODES, required=True)
+    sp.add_argument("--run", required=True, help="run id of the trained model")
+    sp.add_argument("--tile", required=True, type=_tile)
+    sp.add_argument("--month", required=True, type=_month, metavar="YYYY-MM")
     return p
 
 
@@ -154,6 +176,33 @@ def run_labels_report(cfg: Config, args: argparse.Namespace) -> int:
     return 1 if any(t["status"] != "ok" for t in rep["tiles"]) else 0
 
 
+def run_sample(cfg: Config, args: argparse.Namespace) -> int:
+    from .sample import build_samples
+
+    folder = build_samples(cfg, args.tiles, force=args.force)
+    m = (folder / "manifest.json").read_json()
+    print(f"sample set {m['key']}: {m['n_rows']} rows, {m['class_counts']}, labels {m['label_fingerprint']}")
+    return 0
+
+
+def run_train(cfg: Config, args: argparse.Namespace) -> int:
+    from .sample import build_samples
+    from .train import train_model
+
+    key = args.samples or build_samples(cfg).name
+    run = train_model(cfg, key, args.mode)
+    print(f"run {run.name}")
+    return 0
+
+
+def run_predict(cfg: Config, args: argparse.Namespace) -> int:
+    from .predict import predict_tile_month
+
+    y, m = args.month
+    print(predict_tile_month(args.run, args.tile, y, m, args.mode))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(args.verbose)
@@ -166,6 +215,9 @@ def main(argv: list[str] | None = None) -> int:
             if not cfg.tile_months(args.tiles, args.months):
                 print("error: nothing selected", file=sys.stderr)
                 return 2
+        elif args.command == "predict":
+            if args.tile not in cfg.tiles.all or args.month not in cfg.window.months():
+                raise ValueError(f"{args.tile} {args.month} is not a tile-month of the config")
         elif args.command == "labels":
             unknown = [t for t in args.tiles or [] if t not in cfg.tiles.all]
             if unknown:
@@ -176,7 +228,8 @@ def main(argv: list[str] | None = None) -> int:
     from .osm import ExtractsNotFetched
     run = {("composites", "build"): run_composites_build, ("composites", "check"): run_composites_check,
            ("osm", "fetch"): run_osm_fetch, ("labels", "build"): run_labels_build,
-           ("labels", "report"): run_labels_report}[(args.command, args.action)]
+           ("labels", "report"): run_labels_report,
+           ("sample", None): run_sample, ("train", None): run_train, ("predict", None): run_predict}[(args.command, getattr(args, "action", None))]
     try:
         return run(cfg, args)
     except ExtractsNotFetched as e:

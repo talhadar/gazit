@@ -90,6 +90,11 @@ def _scan(cfg: Config, tile: str) -> _Scan:
     return _Scan(counts, partial, unlabelled, h * w, windows)
 
 
+def tile_class_counts(cfg: Config, tile: str) -> dict[str, int]:
+    """Pixels per class name of the tile's static labels (water = OSM water)."""
+    return _scan(cfg, tile).counts
+
+
 def _monthly_water(cfg: Config, tile: str) -> dict[str, dict]:
     """Per month with an SCL sidecar: pixel counts per class after the water overlay, and the unlabelled share."""
     out = {}
