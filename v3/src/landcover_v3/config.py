@@ -366,6 +366,23 @@ class Model(_Strict):
     params: dict[str, float | int | bool | str] = {
         "learning_rate": 0.1, "num_leaves": 63, "min_data_in_leaf": 50, "feature_fraction": 0.8,
         "bagging_fraction": 0.8, "bagging_freq": 1, "lambda_l2": 1.0}
+    n_trials: int = 0                # Optuna trials with tile-grouped CV; 0 = no tuning (params used as given)
+    cv_folds: int = 3                # tile-grouped folds per trial (capped at the number of training tiles)
+    prior_correction: bool = False   # at inference, reweight toward the training tiles' natural class frequencies
+
+    @field_validator("n_trials")
+    @classmethod
+    def _trials(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError("n_trials must be >= 0")
+        return v
+
+    @field_validator("cv_folds")
+    @classmethod
+    def _folds(cls, v: int) -> int:
+        if v < 2:
+            raise ValueError("cv_folds must be >= 2")
+        return v
 
     @field_validator("num_rounds")
     @classmethod

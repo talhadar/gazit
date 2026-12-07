@@ -181,3 +181,52 @@ def test_draw_month_takes_all_it_has_when_short(cfg):
     rng = np.random.default_rng(0)
     first = draw_month(label, np.ones((4, 4), bool), taken, [1], {1: 5}, rng)
     assert len(first[0][1]) == 2 and taken.sum() == 2
+
+
+def test_tile_folds_never_split_a_tile_across_train_and_validation():
+    tiles = np.array(["A"] * 5 + ["B"] * 4 + ["C"] * 3 + ["D"] * 2 + ["E"] * 6)
+    folds = train.tile_folds(tiles, 3, seed=1)
+    assert len(folds) == 3
+    seen = []
+    for tr, va in folds:
+        assert not set(tiles[tr]) & set(tiles[va])
+        assert len(tr) + len(va) == len(tiles)
+        seen += list(va)
+    assert sorted(seen) == list(range(len(tiles)))            # each row validated exactly once
+    with pytest.raises(ValueError, match="at least 2"):
+        train.tile_folds(np.array(["A", "A"]), 3, seed=1)
+
+
+def test_prior_correction_on_synthetic_probabilities():
+    natural = {"water": 10, "building": 10, "other_human_made": 0, "agricultural": 60, "other": 20}
+    sampled = {"water": 25, "building": 25, "other_human_made": 0, "agricultural": 25, "other": 25}
+    by_name = lambda d: {train.CLASS_NAMES[c]: v for c, v in zip(range(5), d.values())}
+    w = train.class_prior_weights(by_name(natural), by_name(sampled))
+    assert np.allclose(w, [0.4, 0.4, 0.0, 2.4, 0.8]) and w[2] == 0     # natural / sampled share; absent class 0
+    proba = np.full((2, 5), 0.2)
+    out = train.correct_priors(proba, [0.1, 0.1, 0.0, 0.6, 0.2])
+    assert np.allclose(out.sum(1), 1) and np.allclose(out[0], [0.1, 0.1, 0.0, 0.6, 0.2])
+    flat = train.correct_priors(proba, [1, 1, 1, 1, 1])
+    assert np.allclose(flat, proba)                           # neutral weights change nothing
+    close = np.array([[0.30, 0.10, 0.0, 0.35, 0.25]])         # argmax moves to the frequent class
+    assert train.correct_priors(close, [0.1, 0.1, 0.0, 0.6, 0.2]).argmax() == 3
+
+
+def test_defaults_leave_training_unchanged_and_record_no_tuning_or_prior(cfg):
+    run = train.train_model(cfg, sample.build_samples(cfg).name, "single")
+    m = (run / "manifest.json").read_json()
+    assert m["tuning"] is None and m["prior_correction"] is None
+
+
+def test_tuning_and_prior_correction_are_recorded_and_applied(cfg):
+    tuned = cfg.model_copy(update={"model": cfg.model.model_copy(
+        update={"n_trials": 2, "cv_folds": 2, "prior_correction": True})})
+    two = tuned.model_copy(update={"tiles": tuned.tiles.model_copy(update={"train": ["36RUV", "36SXA"]})})
+    write_tile(two, "36SXA")
+    key = sample.build_samples(two).name
+    run = train.train_model(two, key, "single")
+    m = (run / "manifest.json").read_json()
+    assert m["tuning"]["n_trials"] == 2 and m["tuning"]["folds"] == 2 and "learning_rate" in m["params"]
+    assert len(m["prior_correction"]["weights"]) == 5
+    out = predict.predict_tile_month(run, "36RUV", 2026, 1)
+    assert out.exists()

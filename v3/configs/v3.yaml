@@ -103,6 +103,9 @@ model:                        # LightGBM multiclass; the seed is sampling.seed
   num_rounds: 300
   params: {learning_rate: 0.1, num_leaves: 63, min_data_in_leaf: 50, feature_fraction: 0.8,
            bagging_fraction: 0.8, bagging_freq: 1, lambda_l2: 1.0}
+  n_trials: 0                 # Optuna trials (tile-grouped CV); 0 = off
+  cv_folds: 3                 # tile-grouped folds per trial
+  prior_correction: false     # at inference reweight toward the training tiles' natural class frequencies
 evaluation:                   # acceptance gates, checked on every holdout tile
   macro_f1: 0.75
   building_f1: 0.70

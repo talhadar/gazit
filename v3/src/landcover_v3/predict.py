@@ -10,6 +10,7 @@ from rasterio.windows import Window
 
 from .features import HALO, QUALITY_NODATA, single_features
 from .paths import composite_path, prediction_path
+from .train import correct_priors
 from .runs import read_manifest, resolve_run
 from .storage import Ref
 from .tileio import blocks, read_padded
@@ -28,6 +29,7 @@ def predict_tile_month(run: Ref | str, tile: str, year: int, month: int, mode: s
         raise FileNotFoundError(f"no composite for {tile} {year}-{month:02d}; run `composites build`")
     with (run / manifest["model_file"]).read() as mp:
         booster = lgb.Booster(model_file=str(mp))
+    prior = manifest.get("prior_correction")
     out = prediction_path(run.name, tile, year, month)
     with comp.read() as cp, rasterio.open(cp) as src:
         profile = dict(driver="GTiff", height=src.height, width=src.width, count=1, dtype="uint8", crs=src.crs,
@@ -45,6 +47,8 @@ def predict_tile_month(run: Ref | str, tile: str, year: int, month: int, mode: s
                 pred = np.full((h, w), NODATA, np.uint8)
                 if valid.any():
                     proba = booster.predict(f[valid])
+                    if prior:
+                        proba = correct_priors(proba, prior["weights"])
                     pred[valid] = proba.argmax(1).astype(np.uint8)
                 dst.write(pred, 1, window=Window(c0, r0, w, h))
     log.info("wrote %s", out)
