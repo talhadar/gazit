@@ -63,3 +63,18 @@ labels:
     supersample: 4
     tags:                  # orchards are agricultural (owner decision); meadow, grass and farmyard are not
       landuse: [farmland, orchard, vineyard, greenhouse_horticulture, plant_nursery, allotments]
+  water:                   # OSM water/sea x monthly SCL water share; applied per tile-month at label-read time
+    min_coverage: 0.5      # OSM water coverage of a pixel at or above which it counts as OSM water (sea = coastline)
+    supersample: 4
+    min_valid_obs: 3       # fewer valid SCL observations in the month: unlabelled
+    water_min_share: 0.5   # OSM water and SCL share >= this: water
+    dry_max_share: 0.1     # OSM water and SCL share <= this: unlabelled
+    scl_only_min_share: 0.7  # no OSM water and SCL share >= this: unlabelled
+    tags:                  # areas; natural=coastline gives the sea
+      natural: [water, bay]
+      waterway: [riverbank]
+      landuse: [reservoir]
+    exclude_tags:          # never OSM water, even if a tag above matches
+      water: [intermittent, seasonal, wastewater, salt_pool, basin]
+      intermittent: ["yes"]
+      seasonal: ["yes", spring, summer, autumn, winter, wet_season, dry_season]

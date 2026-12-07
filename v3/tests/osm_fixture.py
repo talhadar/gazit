@@ -10,6 +10,7 @@ from pyproj import Transformer
 from rasterio.transform import from_origin
 
 from landcover_v3.composite_io import BAND_NAMES
+from landcover_v3.grid import tile_footprint
 from landcover_v3.paths import composite_path
 
 X0, Y0 = 357000.0, 3430000.0          # top-left corner of the test grid (inside 36RUV), 10 m pixels
@@ -37,7 +38,7 @@ def line(col0: float, row0: float, col1: float, row1: float) -> list[tuple[float
 
 
 def write_pbf(path: Path, buildings: list[tuple[str, list[tuple[float, float]]]],
-              features: list[tuple[dict, list[tuple[float, float]]]] | None = None) -> None:
+              features: list[tuple[dict, list[tuple[float, float]]]] | None = None, box=None) -> None:
     """Closed ways tagged ``building=<value>``, plus ``features`` (tags, coordinates; closed if the ring repeats
     its first point or is given as a square), and one untagged way that must be ignored."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -45,7 +46,11 @@ def write_pbf(path: Path, buildings: list[tuple[str, list[tuple[float, float]]]]
     items = [({"building": v}, ring, True) for v, ring in buildings]
     items += [(tags, pts, len(pts) > 2) for tags, pts in features or []]
     items.append(({"landuse": "meadow"}, square(30, 30, 33, 33), True))
-    with osmium.SimpleWriter(str(path), overwrite=True) as w:
+    header = osmium.io.Header()
+    if box is not False:     # the extract's header bounding box; default: tile 36RUV's footprint
+        x0, y0, x1, y1 = box or tile_footprint("36RUV").buffer(0.01).bounds
+        header.add_box(osmium.osm.Box(osmium.osm.Location(x0, y0), osmium.osm.Location(x1, y1)))
+    with osmium.SimpleWriter(str(path), overwrite=True, header=header) as w:
         ways = []
         for tags, pts, closed in items:
             ids = []

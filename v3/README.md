@@ -39,7 +39,7 @@ loaded for the composite, so there are no extra downloads, and the composite its
 without (or with a malformed) sidecar; a composite lacking its sidecar is rebuilt by `composites build` (identical output)
 to backfill it.
 
-## OSM labels (slices #70 buildings, #71 other_human_made, #72 agricultural)
+## OSM labels (slices #70 buildings, #71 other_human_made, #72 agricultural, #73 water)
 
 ```bash
 v3/run.sh osm fetch                  # download + pin the Geofabrik extracts of configs/v3.yaml (osm.date, osm.regions)
@@ -77,3 +77,20 @@ vineyard, greenhouse_horticulture, plant_nursery, allotments; orchards are agric
 farmyard and any other unlisted value never produce the class), `min_coverage` (0.5) and `supersample` (4). Features are
 cached per tile in `osm/features/<tile>/agricultural-<key>.json`. Precedence in band 1: building > other_human_made >
 agricultural > partial > unlabelled. Band 4 is the agricultural coverage in percent; the preview shows it in green.
+
+### water (class 0): monthly overlay
+
+Configured under `labels.water` (all of it is in the label fingerprint). OSM water = areas tagged `natural=water|bay`,
+`waterway=riverbank`, `landuse=reservoir`, minus `exclude_tags` (`water=intermittent|seasonal|wastewater|salt_pool|basin`,
+`intermittent=yes`, `seasonal=*`), plus the **sea**: the footprint is split along the extract's `natural=coastline` ways
+and the parts on their right-hand side are sea. A tile the coastline does not cross has no sea. Band 5 of the static label
+raster is the OSM water/sea coverage in percent (a pixel is OSM water at >= `min_coverage`); it is the only water data stored
+with the labels, next to the per-month SCL sidecars.
+
+`landcover_v3.water.monthly_labels(cfg, tile, year, month)` applies the table when labels are read (nothing per month is
+stored), first match wins: fewer than `min_valid_obs` (3) valid SCL observations -> unlabelled; OSM water and SCL share
+>= `water_min_share` (0.5) -> water (0); other OSM water (share <= `dry_max_share` 0.1 or in between) -> unlabelled; no OSM
+water and share >= `scl_only_min_share` (0.7) -> unlabelled; else the static class.
+
+A tile whose footprint is not inside the union of the extracts' header bounding boxes fails (`TileOutsideCoverage`;
+`labels build` reports it and continues) instead of guessing its sea.

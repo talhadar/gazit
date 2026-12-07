@@ -24,18 +24,20 @@ from rasterio.windows import Window
 from shapely.strtree import STRtree
 
 from .config import AgriculturalRule, BuildingRule, Config, OtherHumanMadeRule
-from .osm import Extract, _digest, extracts_key, pinned_extracts, tile_agricultural, tile_buildings, tile_other_human_made
+from .osm import (Extract, _digest, extracts_key, pinned_extracts, tile_agricultural, tile_buildings,
+                  tile_other_human_made, tile_water)
 from .grid import tile_epsg
 from .paths import composite_path, label_meta_path, label_path, label_preview_path
 
 log = logging.getLogger("landcover_v3.labels")
 
+WATER = 0              # only ever produced by the monthly overlay (water.py), never by the static raster
 AGRICULTURAL = 1
 BUILDING = 2
 OTHER_HUMAN_MADE = 3
 PARTIAL = 254
 UNLABELLED = 255
-SCHEMA = 3
+SCHEMA = 4
 STRIP_ROWS = 256       # output rows processed at a time (STRIP_ROWS * supersample * width bytes of mask)
 
 
@@ -45,6 +47,7 @@ def label_fingerprint(cfg: Config, extracts: list[Extract] | None = None) -> str
     return _digest({"schema": SCHEMA, "building": cfg.labels.building.model_dump(mode="json"),
                     "other_human_made": cfg.labels.other_human_made.model_dump(mode="json"),
                     "agricultural": cfg.labels.agricultural.model_dump(mode="json"),
+                    "water": cfg.labels.water.model_dump(mode="json"),
                     "extracts": extracts_key(extracts)})
 
 
@@ -85,6 +88,7 @@ class LabelResult:
     partial_px: int = 0
     other_px: int = 0
     agricultural_px: int = 0
+    water_px: int = 0      # pixels OSM calls water (static, before the monthly SCL overlay)
 
 
 def tile_grid(tile: str, cfg: Config) -> tuple[Affine, object, tuple[int, int]]:
@@ -120,20 +124,27 @@ def build_tile_labels(cfg: Config, tile: str, force: bool = False) -> LabelResul
     atree = STRtree(ageoms) if ageoms else None
     ogeoms = [project(g) for g in areas] + [project(g).buffer(wd / 2, cap_style="flat") for wd, g in lines]
     otree = STRtree(ogeoms) if ogeoms else None
-    n_build = n_part = n_other = n_agri = 0
-    profile = dict(driver="GTiff", height=h, width=w, count=4, dtype="uint8", crs=crs, transform=transform,
+    wrule = cfg.labels.water
+    water_areas, sea = tile_water(cfg, tile, extracts)
+    wgeoms = [project(g) for g in [*water_areas, *sea]]
+    wtree = STRtree(wgeoms) if wgeoms else None
+    n_build = n_part = n_other = n_agri = n_water = 0
+    profile = dict(driver="GTiff", height=h, width=w, count=5, dtype="uint8", crs=crs, transform=transform,
                    nodata=UNLABELLED, tiled=True, blockxsize=256, blockysize=256, compress="deflate")
     with out_ref.write() as staged, rasterio.open(staged, "w", **profile) as dst:
         dst.set_band_description(1, "label")
         dst.set_band_description(2, "building_coverage_pct")
         dst.set_band_description(3, "other_human_made_coverage_pct")
         dst.set_band_description(4, "agricultural_coverage_pct")
+        dst.set_band_description(5, "osm_water_coverage_pct")
         dst.update_tags(fingerprint=fp, schema=str(SCHEMA))
         for row0 in range(0, h, STRIP_ROWS):
             rows = min(STRIP_ROWS, h - row0)
             cov = strip_coverage(geoms, tree, transform, row0, rows, w, rule.supersample)
             ocov = strip_coverage(ogeoms, otree, transform, row0, rows, w, orule.supersample)
             acov = strip_coverage(ageoms, atree, transform, row0, rows, w, arule.supersample)
+            wcov = strip_coverage(wgeoms, wtree, transform, row0, rows, w, wrule.supersample)
+            n_water += int((wcov >= wrule.min_coverage).sum())
             lab = classify(cov, ocov, acov, rule, orule, arule)
             n_agri += int((lab == AGRICULTURAL).sum())
             n_build += int((lab == BUILDING).sum())
@@ -144,19 +155,22 @@ def build_tile_labels(cfg: Config, tile: str, force: bool = False) -> LabelResul
             dst.write(np.rint(cov * 100).astype(np.uint8), 2, window=win)
             dst.write(np.rint(ocov * 100).astype(np.uint8), 3, window=win)
             dst.write(np.rint(acov * 100).astype(np.uint8), 4, window=win)
+            dst.write(np.rint(wcov * 100).astype(np.uint8), 5, window=win)
     meta_ref.write_json({"tile": tile, "fingerprint": fp, "building_px": n_build, "partial_px": n_part,
                          "other_human_made_px": n_other, "agricultural_px": n_agri,
+                         "osm_water_px": n_water, "n_water_areas": len(water_areas), "n_sea_polygons": len(sea),
                          "n_agricultural_areas": len(ageoms), "n_footprints": len(geoms),
                          "n_other_areas": len(areas), "n_other_lines": len(lines), "shape": [h, w],
                          "osm": [{"region": e.region, "date": e.date, "sha256": e.sha256} for e in extracts],
                          "rule": rule.model_dump(mode="json"),
                          "other_human_made_rule": orule.model_dump(mode="json"),
-                         "agricultural_rule": arule.model_dump(mode="json")}, indent=2)
+                         "agricultural_rule": arule.model_dump(mode="json"),
+                         "water_rule": wrule.model_dump(mode="json")}, indent=2)
     write_preview(cfg, tile)
     log.info("%s: %d building px, %d partial px, %d other_human_made px, %d agricultural px, %d footprints", tile,
              n_build, n_part, n_other, n_agri, len(geoms))
     return LabelResult(tile, fp, skipped=False, building_px=n_build, partial_px=n_part, other_px=n_other,
-                       agricultural_px=n_agri)
+                       agricultural_px=n_agri, water_px=n_water)
 
 
 def write_preview(cfg: Config, tile: str, factor: int = 10) -> None:

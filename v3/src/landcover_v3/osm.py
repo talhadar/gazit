@@ -13,13 +13,15 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import requests
 import shapely
 from shapely.geometry.base import BaseGeometry
+from shapely.ops import polygonize, unary_union
 from shapely.strtree import STRtree
 from shapely.validation import make_valid
 
-from .config import AgriculturalRule, Config, Osm, OtherHumanMadeRule
+from .config import AgriculturalRule, Config, Osm, OtherHumanMadeRule, WaterRule
 from .grid import tile_footprint
 from .paths import osm_extract_manifest_path, osm_extract_path, osm_features_path
 
@@ -352,3 +354,145 @@ def tile_agricultural(cfg: Config, tile: str, extracts: list[Extract] | None = N
     ensure_agricultural_features(cfg, [tile], extracts)
     data = osm_features_path(tile, "agricultural", agricultural_key(cfg, extracts)).read_json()
     return [shapely.from_wkb(h) for h in data["wkb"]]
+
+
+# --- water: tagged areas and the sea (from natural=coastline) --------------------------------------------------------
+
+class TileOutsideCoverage(RuntimeError):
+    """A tile is not inside the extracts' bounding boxes, so its sea cannot be known (it is never guessed)."""
+
+
+def water_key(cfg: Config, extracts: list[Extract]) -> str:
+    return _digest([extracts_key(extracts), cfg.labels.water.parse_key()])
+
+
+def extract_box(pbf: Path) -> BaseGeometry:
+    """The bounding box in the extract's header (WGS84)."""
+    import osmium
+
+    box = osmium.FileProcessor(str(pbf)).header.box()
+    if not box.valid():
+        raise RuntimeError(f"{pbf}: the extract has no bounding box in its header")
+    (x0, y0), (x1, y1) = (box.bottom_left.lon, box.bottom_left.lat), (box.top_right.lon, box.top_right.lat)
+    return shapely.box(x0, y0, x1, y1)
+
+
+def uncovered_tiles(cfg: Config, tiles: list[str], extracts: list[Extract] | None = None) -> list[str]:
+    """Tiles whose footprint is not inside the union of the extracts' bounding boxes."""
+    extracts = extracts or pinned_extracts(cfg)
+    boxes = []
+    for e in extracts:
+        with osm_extract_path(e.region, e.date).read() as pbf:
+            boxes.append(extract_box(pbf))
+    covered = unary_union(boxes).buffer(1e-6)
+    return [t for t in tiles if not covered.contains(tile_footprint(t))]
+
+
+def _water_geometries(pbf: Path, rule: WaterRule):
+    """Yield ("area", geom) for water areas and ("coast", line) for natural=coastline ways (WGS84, direction kept)."""
+    import osmium
+
+    wkb = osmium.geom.WKBFactory()
+    keys = {*rule.tags, *rule.exclude_tags, "natural"}
+    fp = osmium.FileProcessor(str(pbf)).with_locations().with_areas(osmium.filter.KeyFilter(*keys))
+    for o in fp:
+        try:
+            if o.is_area():
+                if tags_match(o.tags, rule.exclude_tags) or not tags_match(o.tags, rule.tags):
+                    continue
+                geom = shapely.from_wkb(wkb.create_multipolygon(o))
+                if not geom.is_valid:
+                    geom = make_valid(geom)
+                kind = "area"
+            elif o.is_way() and o.tags.get("natural") == "coastline":
+                geom, kind = shapely.from_wkb(wkb.create_linestring(o)), "coast"
+            else:
+                continue
+        except Exception as e:  # noqa: BLE001  (broken geometry in OSM data)
+            log.debug("skipping %s: %s", o.id, e)
+            continue
+        if not geom.is_empty:
+            yield kind, geom
+
+
+def sea_polygons(footprint: BaseGeometry, coast: list[BaseGeometry], eps: float = 1e-7) -> list[BaseGeometry]:
+    """The parts of ``footprint`` on the sea side (right of the way direction) of the coastline pieces ``coast``.
+
+    The footprint is split along the coastline; each part votes by which side of the coastline segments touching it
+    it lies on. A footprint the coastline does not cross has no sea (we cannot tell open sea from land without it).
+    """
+    lines = [g for g in coast if g.geom_type == "LineString" and g.length > 0]
+    if not lines:
+        return []
+    parts = list(polygonize(unary_union([footprint.boundary, *lines])))
+    if len(parts) < 2:
+        return []
+    tree = STRtree(parts)
+    sea_votes, land_votes = np.zeros(len(parts), int), np.zeros(len(parts), int)
+    for ln in lines:
+        c = shapely.get_coordinates(ln)
+        a, b = c[:-1], c[1:]
+        d = b - a
+        norm = np.hypot(d[:, 0], d[:, 1])
+        keep = norm > 4 * eps
+        a, b, d, norm = a[keep], b[keep], d[keep], norm[keep]
+        if len(a) == 0:
+            continue
+        mid = (a + b) / 2
+        right = np.column_stack([d[:, 1], -d[:, 0]]) / norm[:, None]
+        for sign, votes in ((1, sea_votes), (-1, land_votes)):
+            pts = shapely.points(mid + sign * eps * right)
+            _, hit = tree.query(pts, predicate="within")
+            np.add.at(votes, hit, 1)
+    return [part for part, sea, land in zip(parts, sea_votes, land_votes) if sea > land]
+
+
+def parse_water(pbf: Path, footprints: dict[str, BaseGeometry], rule: WaterRule):
+    """One pass over ``pbf``: per tile, (water areas, coastline pieces) clipped to the footprint (WGS84)."""
+    tiles = list(footprints)
+    tree = STRtree([footprints[t] for t in tiles])
+    out = {t: ([], []) for t in tiles}
+    for kind, geom in _water_geometries(pbf, rule):
+        for i in tree.query(geom, predicate="intersects"):
+            clipped = geom.intersection(footprints[tiles[i]])
+            if clipped.is_empty or (kind == "coast" and clipped.length == 0):
+                continue
+            if kind == "area":
+                out[tiles[i]][0].append(clipped)
+            else:
+                out[tiles[i]][1].extend(g for g in getattr(clipped, "geoms", [clipped]) if g.geom_type == "LineString")
+    return out
+
+
+def ensure_water_features(cfg: Config, tiles: list[str], extracts: list[Extract] | None = None) -> None:
+    """Parse the extracts once for every tile without a water cache entry; raises for tiles outside coverage."""
+    extracts = extracts or pinned_extracts(cfg)
+    key = water_key(cfg, extracts)
+    missing = [t for t in tiles if not osm_features_path(t, "water", key).exists()]
+    if not missing:
+        return
+    gaps = uncovered_tiles(cfg, missing, extracts)
+    if gaps:
+        raise TileOutsideCoverage(f"tiles {gaps} are not inside the OSM extracts' bounding boxes {cfg.osm.regions}; "
+                                  "add the missing region (the sea is never guessed)")
+    found = {t: ([], []) for t in missing}
+    footprints = {t: tile_footprint(t) for t in missing}
+    for e in extracts:
+        log.info("parsing %s for water of %d tile(s)", e.region, len(missing))
+        with osm_extract_path(e.region, e.date).read() as pbf:
+            for t, (areas, coast) in parse_water(pbf, footprints, cfg.labels.water).items():
+                found[t][0].extend(areas)
+                found[t][1].extend(coast)
+    for t, (areas, coast) in found.items():
+        sea = sea_polygons(footprints[t], coast)
+        osm_features_path(t, "water", key).write_json(
+            {"key": key, "areas": [shapely.to_wkb(g, hex=True) for g in areas],
+             "sea": [shapely.to_wkb(g, hex=True) for g in sea], "n_coast": len(coast)})
+
+
+def tile_water(cfg: Config, tile: str, extracts: list[Extract] | None = None):
+    """The tile's (water areas, sea polygons) in WGS84, from the cache (built on first use)."""
+    extracts = extracts or pinned_extracts(cfg)
+    ensure_water_features(cfg, [tile], extracts)
+    data = osm_features_path(tile, "water", water_key(cfg, extracts)).read_json()
+    return [shapely.from_wkb(h) for h in data["areas"]], [shapely.from_wkb(h) for h in data["sea"]]

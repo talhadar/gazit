@@ -225,10 +225,60 @@ class AgriculturalRule(_Strict):
         return {"tags": self.tags}
 
 
+WATER_TAGS = {             # an area carrying any of these tag values is OSM water (the coastline gives the sea)
+    "natural": ["water", "bay"],
+    "waterway": ["riverbank"],
+    "landuse": ["reservoir"],
+}
+WATER_EXCLUDE_TAGS = {     # ... unless it also carries one of these (dry part of the year, or not natural water)
+    "water": ["intermittent", "seasonal", "wastewater", "salt_pool", "basin"],
+    "intermittent": ["yes"],
+    "seasonal": ["yes", "spring", "summer", "autumn", "winter", "wet_season", "dry_season"],
+}
+
+
+class WaterRule(_Strict):
+    """OSM water/sea combined with the monthly SCL water share (see ``water.apply_water_overlay``)."""
+    tags: dict[str, list[str]] = WATER_TAGS
+    exclude_tags: dict[str, list[str]] = WATER_EXCLUDE_TAGS
+    min_coverage: float = 0.5        # water-area coverage of a pixel at or above which OSM calls it water
+    supersample: int = 4
+    min_valid_obs: int = 3           # fewer valid SCL observations in the month: unlabelled
+    water_min_share: float = 0.5     # OSM water and SCL share >= this: water
+    dry_max_share: float = 0.1       # OSM water and SCL share <= this: unlabelled (OSM says water, SCL sees none)
+    scl_only_min_share: float = 0.7  # no OSM water and SCL share >= this: unlabelled (SCL sees water, OSM does not)
+
+    @field_validator("tags")
+    @classmethod
+    def _tags(cls, v: dict[str, list[str]]) -> dict[str, list[str]]:
+        if not v or any(not values for values in v.values()):
+            raise ValueError("water tags need at least one key, each with at least one value")
+        return v
+
+    @model_validator(mode="after")
+    def _check(self) -> "WaterRule":
+        if not 0 < self.min_coverage <= 1:
+            raise ValueError("min_coverage must be in (0, 1]")
+        if self.supersample < 1:
+            raise ValueError("supersample must be >= 1")
+        if self.min_valid_obs < 1:
+            raise ValueError("min_valid_obs must be >= 1")
+        if not 0 <= self.dry_max_share < self.water_min_share <= 1:
+            raise ValueError("need 0 <= dry_max_share < water_min_share <= 1")
+        if not 0 < self.scl_only_min_share <= 1:
+            raise ValueError("scl_only_min_share must be in (0, 1]")
+        return self
+
+    def parse_key(self) -> dict:
+        """The parts of the rule that decide which OSM features are extracted (not how they are used)."""
+        return {"tags": self.tags, "exclude_tags": self.exclude_tags}
+
+
 class Labels(_Strict):
     building: BuildingRule = BuildingRule()
     other_human_made: OtherHumanMadeRule = OtherHumanMadeRule()
     agricultural: AgriculturalRule = AgriculturalRule()
+    water: WaterRule = WaterRule()
 
 
 class Config(_Strict):
