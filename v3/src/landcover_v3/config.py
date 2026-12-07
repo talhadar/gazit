@@ -139,8 +139,65 @@ class BuildingRule(_Strict):
         return self
 
 
+LINE_WIDTHS_M = {          # "tag=value" -> full width in metres of the buffered centre line
+    "highway=motorway": 25, "highway=motorway_link": 10, "highway=trunk": 20, "highway=trunk_link": 9,
+    "highway=primary": 14, "highway=primary_link": 8, "highway=secondary": 12, "highway=secondary_link": 7,
+    "highway=tertiary": 10, "highway=tertiary_link": 6, "highway=unclassified": 8, "highway=residential": 7,
+    "highway=living_street": 6, "highway=road": 6, "highway=service": 5,
+    "railway=rail": 6, "railway=light_rail": 6, "railway=narrow_gauge": 6, "railway=tram": 6,
+    "aeroway=runway": 45, "aeroway=taxiway": 20,
+}
+AREA_TAGS = {              # an area carrying any of these tag values is other_human_made
+    "aeroway": ["runway", "taxiway", "apron"],
+    "amenity": ["parking"],
+    "landuse": ["industrial", "commercial", "retail", "construction", "quarry", "landfill", "railway"],
+    "power": ["plant", "substation", "generator"],
+    "man_made": ["works", "wastewater_plant", "water_works", "storage_tank", "silo", "gasometer"],
+}
+EXCLUDE_TAGS = {           # an element carrying any of these is never other_human_made ("*" = any value)
+    "landuse": ["residential", "cemetery", "military"],
+    "aeroway": ["aerodrome"],
+    "amenity": ["grave_yard"],
+    "leisure": ["pitch"],
+    "military": ["*"],
+}
+
+
+class OtherHumanMadeRule(_Strict):
+    line_widths_m: dict[str, float] = LINE_WIDTHS_M
+    area_tags: dict[str, list[str]] = AREA_TAGS
+    exclude_tags: dict[str, list[str]] = EXCLUDE_TAGS
+    skip_tunnels: bool = True        # ways with tunnel=* other than "no" are not visible from above
+    min_coverage: float = 0.5
+    supersample: int = 4
+
+    @field_validator("line_widths_m")
+    @classmethod
+    def _widths(cls, v: dict[str, float]) -> dict[str, float]:
+        for k, w in v.items():
+            if not re.fullmatch(r"[a-z_:]+=[A-Za-z0-9_:]+", k):
+                raise ValueError(f"invalid line width key {k!r}: expected tag=value")
+            if w <= 0:
+                raise ValueError(f"line width for {k} must be > 0")
+        return v
+
+    @model_validator(mode="after")
+    def _check(self) -> "OtherHumanMadeRule":
+        if not 0 < self.min_coverage <= 1:
+            raise ValueError("min_coverage must be in (0, 1]")
+        if self.supersample < 1:
+            raise ValueError("supersample must be >= 1")
+        return self
+
+    def parse_key(self) -> dict:
+        """The parts of the rule that decide which OSM features are extracted (not how they are rasterised)."""
+        return {"line_widths_m": self.line_widths_m, "area_tags": self.area_tags,
+                "exclude_tags": self.exclude_tags, "skip_tunnels": self.skip_tunnels}
+
+
 class Labels(_Strict):
     building: BuildingRule = BuildingRule()
+    other_human_made: OtherHumanMadeRule = OtherHumanMadeRule()
 
 
 class Config(_Strict):

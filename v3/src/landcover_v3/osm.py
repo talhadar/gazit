@@ -19,7 +19,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.strtree import STRtree
 from shapely.validation import make_valid
 
-from .config import Config, Osm
+from .config import Config, Osm, OtherHumanMadeRule
 from .grid import tile_footprint
 from .paths import osm_extract_manifest_path, osm_extract_path, osm_features_path
 
@@ -182,3 +182,107 @@ def tile_buildings(cfg: Config, tile: str, extracts: list[Extract] | None = None
     ensure_building_features(cfg, [tile], extracts)
     data = osm_features_path(tile, "buildings", buildings_key(cfg, extracts)).read_json()
     return [shapely.from_wkb(h) for h in data["wkb"]]
+
+
+# --- other_human_made: buffered lines and tagged areas -------------------------------------------------------------
+
+def other_key(cfg: Config, extracts: list[Extract]) -> str:
+    return _digest([extracts_key(extracts), cfg.labels.other_human_made.parse_key()])
+
+
+def tags_match(tags, spec: dict[str, list[str]]) -> bool:
+    """True if any ``key`` of ``spec`` is present in ``tags`` with one of its values (``*`` = any value)."""
+    for k, values in spec.items():
+        v = tags.get(k)
+        if v is not None and ("*" in values or v in values):
+            return True
+    return False
+
+
+def line_width(tags, rule: OtherHumanMadeRule) -> float | None:
+    """Full width in metres of a way's buffer, or None if it is not a labelled line."""
+    if tags_match(tags, rule.exclude_tags):
+        return None
+    if rule.skip_tunnels and tags.get("tunnel", "no") != "no":
+        return None
+    widths = [rule.line_widths_m.get(f"{k}={tags.get(k)}") for k in {key.split("=")[0] for key in rule.line_widths_m}]
+    widths = [w for w in widths if w]
+    return max(widths) if widths else None
+
+
+def _other_geometries(pbf: Path, rule: OtherHumanMadeRule):
+    """Yield ("area", geom, None) and ("line", geom, width_m) in WGS84 for every matching feature."""
+    import osmium
+
+    wkb = osmium.geom.WKBFactory()
+    keys = {*rule.area_tags, *rule.exclude_tags}
+    fp = osmium.FileProcessor(str(pbf)).with_locations().with_areas(osmium.filter.KeyFilter(*keys))
+    for o in fp:
+        try:
+            if o.is_area():
+                if tags_match(o.tags, rule.exclude_tags) or not tags_match(o.tags, rule.area_tags):
+                    continue
+                geom = shapely.from_wkb(wkb.create_multipolygon(o))
+                if not geom.is_valid:
+                    geom = make_valid(geom)
+                kind, width = "area", None
+            elif o.is_way() and len(o.tags):
+                width = line_width(o.tags, rule)
+                if width is None:
+                    continue
+                geom, kind = shapely.from_wkb(wkb.create_linestring(o)), "line"
+            else:
+                continue
+        except Exception as e:  # noqa: BLE001  (broken geometry in OSM data)
+            log.debug("skipping %s: %s", o.id, e)
+            continue
+        if not geom.is_empty:
+            yield kind, geom, width
+
+
+def parse_other_human_made(pbf: Path, footprints: dict[str, BaseGeometry], rule: OtherHumanMadeRule):
+    """One pass over ``pbf``: per tile, (areas, [(width_m, line)]) clipped to the footprint (WGS84)."""
+    tiles = list(footprints)
+    tree = STRtree([footprints[t] for t in tiles])
+    out = {t: ([], []) for t in tiles}
+    for kind, geom, width in _other_geometries(pbf, rule):
+        for i in tree.query(geom, predicate="intersects"):
+            clipped = geom.intersection(footprints[tiles[i]])
+            if clipped.is_empty or (kind == "line" and clipped.length == 0):
+                continue
+            if kind == "area":
+                out[tiles[i]][0].append(clipped)
+            else:
+                out[tiles[i]][1].append((width, clipped))
+    return out
+
+
+def ensure_other_features(cfg: Config, tiles: list[str], extracts: list[Extract] | None = None) -> None:
+    """Parse the extracts once for every tile without an other_human_made cache entry."""
+    extracts = extracts or pinned_extracts(cfg)
+    key = other_key(cfg, extracts)
+    missing = [t for t in tiles if not osm_features_path(t, "other_human_made", key).exists()]
+    if not missing:
+        return
+    rule = cfg.labels.other_human_made
+    found = {t: ([], []) for t in missing}
+    footprints = {t: tile_footprint(t) for t in missing}
+    for e in extracts:
+        log.info("parsing %s for other_human_made of %d tile(s)", e.region, len(missing))
+        with osm_extract_path(e.region, e.date).read() as pbf:
+            for t, (areas, lines) in parse_other_human_made(pbf, footprints, rule).items():
+                found[t][0].extend(areas)
+                found[t][1].extend(lines)
+    for t, (areas, lines) in found.items():
+        osm_features_path(t, "other_human_made", key).write_json(
+            {"key": key, "areas": [shapely.to_wkb(g, hex=True) for g in areas],
+             "lines": [[w, shapely.to_wkb(g, hex=True)] for w, g in lines]})
+
+
+def tile_other_human_made(cfg: Config, tile: str, extracts: list[Extract] | None = None):
+    """The tile's (areas, [(width_m, line)]) in WGS84, from the cache (built on first use)."""
+    extracts = extracts or pinned_extracts(cfg)
+    ensure_other_features(cfg, [tile], extracts)
+    data = osm_features_path(tile, "other_human_made", other_key(cfg, extracts)).read_json()
+    return ([shapely.from_wkb(h) for h in data["areas"]],
+            [(w, shapely.from_wkb(h)) for w, h in data["lines"]])

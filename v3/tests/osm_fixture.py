@@ -32,21 +32,29 @@ BUILDINGS_COUNTED = 9
 BUILDINGS_PARTIAL = 7
 
 
-def write_pbf(path: Path, buildings: list[tuple[str, list[tuple[float, float]]]]) -> None:
-    """Closed ways tagged ``building=<value>`` (and one untagged way that must be ignored)."""
+def line(col0: float, row0: float, col1: float, row1: float) -> list[tuple[float, float]]:
+    return [lonlat(col0, row0), lonlat(col1, row1)]
+
+
+def write_pbf(path: Path, buildings: list[tuple[str, list[tuple[float, float]]]],
+              features: list[tuple[dict, list[tuple[float, float]]]] | None = None) -> None:
+    """Closed ways tagged ``building=<value>``, plus ``features`` (tags, coordinates; closed if the ring repeats
+    its first point or is given as a square), and one untagged way that must be ignored."""
     path.parent.mkdir(parents=True, exist_ok=True)
     nid = 1
+    items = [({"building": v}, ring, True) for v, ring in buildings]
+    items += [(tags, pts, len(pts) > 2) for tags, pts in features or []]
+    items.append(({"landuse": "farmland"}, square(30, 30, 33, 33), True))
     with osmium.SimpleWriter(str(path), overwrite=True) as w:
         ways = []
-        for value, ring in buildings + [(None, square(30, 30, 33, 33))]:
+        for tags, pts, closed in items:
             ids = []
-            for lon, lat in ring:
+            for lon, lat in pts:
                 w.add_node(osmium.osm.mutable.Node(id=nid, location=(lon, lat)))
                 ids.append(nid)
                 nid += 1
-            ways.append((value, ids + ids[:1]))
-        for i, (value, refs) in enumerate(ways, 1):
-            tags = {"building": value} if value else {"landuse": "farmland"}
+            ways.append((tags, ids + ids[:1] if closed else ids))
+        for i, (tags, refs) in enumerate(ways, 1):
             w.add_way(osmium.osm.mutable.Way(id=i, nodes=refs, tags=tags))
 
 

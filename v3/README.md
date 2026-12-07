@@ -39,7 +39,7 @@ loaded for the composite, so there are no extra downloads, and the composite its
 without (or with a malformed) sidecar; a composite lacking its sidecar is rebuilt by `composites build` (identical output)
 to backfill it.
 
-## OSM labels (slice #70: buildings)
+## OSM labels (slices #70 buildings, #71 other_human_made)
 
 ```bash
 v3/run.sh osm fetch                  # download + pin the Geofabrik extracts of configs/v3.yaml (osm.date, osm.regions)
@@ -57,3 +57,15 @@ exclusion list), so rebuilding labels never re-parses an extract.
 measured on a 4x4 supersample per pixel; `254` partial: 0 < coverage < 0.5, not trained but scored by argmax; `255`
 unlabelled), band 2 = building coverage in percent; the label fingerprint (rules + extract date and checksum) is in the
 raster tags and `.json`, and a tile is rebuilt when it changes. `.preview.png` shows true colour with buildings in red.
+
+### other_human_made (class 3)
+
+Configured under `labels.other_human_made` (all of it is in the label fingerprint): `line_widths_m` (`tag=value` -> full
+width in metres; ways are buffered by half of it with flat caps: highways per class, rail 6 m, runway 45 m, taxiway 20 m;
+unlisted classes such as track/path/footway are not labelled), `area_tags` (aeroway runway/taxiway/apron, amenity=parking,
+landuse industrial/commercial/retail/construction/quarry/landfill/railway, power plant/substation/generator,
+man_made works etc.), `exclude_tags` (landuse residential/cemetery/military, aeroway=aerodrome, amenity=grave_yard,
+leisure=pitch, military=*: an element carrying one of these never produces the class), `skip_tunnels`, `min_coverage`
+(0.5) and `supersample` (4). Features are cached per tile in `osm/features/<tile>/other_human_made-<key>.json` (one extra
+pass per extract). Precedence in band 1: building > other_human_made > partial (`254`: any coverage > 0 but below its
+threshold) > unlabelled. Band 3 is the other_human_made coverage in percent; the preview shows it in orange.

@@ -112,12 +112,13 @@ def run_osm_fetch(cfg: Config, args: argparse.Namespace) -> int:
 
 def run_labels_build(cfg: Config, args: argparse.Namespace) -> int:
     from .labels import build_tile_labels, label_fingerprint
-    from .osm import ensure_building_features, pinned_extracts
+    from .osm import ensure_building_features, ensure_other_features, pinned_extracts
 
     tiles = args.tiles or cfg.tiles.all
     extracts = pinned_extracts(cfg)
     print(f"label fingerprint {label_fingerprint(cfg, extracts)}")
     ensure_building_features(cfg, tiles, extracts)   # one pass per extract for all tiles still uncached
+    ensure_other_features(cfg, tiles, extracts)
     failed = 0
     for tile in tiles:
         try:
@@ -127,7 +128,8 @@ def run_labels_build(cfg: Config, args: argparse.Namespace) -> int:
             failed += 1
             continue
         print(f"{tile}: up to date" if r.skipped else
-              f"{tile}: {r.building_px} building px, {r.partial_px} partial px")
+              f"{tile}: {r.building_px} building px, {r.partial_px} partial px, "
+              f"{r.other_px} other_human_made px")
     return 1 if failed else 0
 
 

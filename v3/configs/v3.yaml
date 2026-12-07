@@ -20,3 +20,41 @@ labels:
     exclude_values: ["no", ruins, construction]   # quote "no": bare no is YAML false
     min_coverage: 0.5
     supersample: 4
+  other_human_made:        # buffered lines + tagged areas; building wins on overlap
+    min_coverage: 0.5
+    supersample: 4
+    skip_tunnels: true
+    line_widths_m:         # full width (m) of the buffered centre line; unlisted classes (track, path, ...) are not labelled
+      highway=motorway: 25
+      highway=motorway_link: 10
+      highway=trunk: 20
+      highway=trunk_link: 9
+      highway=primary: 14
+      highway=primary_link: 8
+      highway=secondary: 12
+      highway=secondary_link: 7
+      highway=tertiary: 10
+      highway=tertiary_link: 6
+      highway=unclassified: 8
+      highway=residential: 7
+      highway=living_street: 6
+      highway=road: 6
+      highway=service: 5
+      railway=rail: 6
+      railway=light_rail: 6
+      railway=narrow_gauge: 6
+      railway=tram: 6
+      aeroway=runway: 45
+      aeroway=taxiway: 20
+    area_tags:
+      aeroway: [runway, taxiway, apron]
+      amenity: [parking]
+      landuse: [industrial, commercial, retail, construction, quarry, landfill, railway]
+      power: [plant, substation, generator]
+      man_made: [works, wastewater_plant, water_works, storage_tank, silo, gasometer]
+    exclude_tags:          # never other_human_made, even if another tag matches ("*" = any value)
+      landuse: [residential, cemetery, military]
+      aeroway: [aerodrome]
+      amenity: [grave_yard]
+      leisure: [pitch]
+      military: ["*"]
