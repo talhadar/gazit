@@ -14,9 +14,15 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from landcover_v3.paths import artifact
+from pydantic import BaseModel
 
-from . import classes, render
+from landcover_v3 import plan as planner
+from landcover_v3.config import Config, load_config, parse_month
+from landcover_v3.features import MODES
+from landcover_v3.paths import V3_ROOT, artifact
+from landcover_v3.runs import read_manifest
+
+from . import classes, jobs, render
 
 STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_BASEMAPS = Path(__file__).resolve().parents[2] / "configs" / "basemaps.json"
@@ -30,6 +36,17 @@ def list_class_maps() -> list[dict]:
         if m:
             out.append({"key": ref.key, "run": m["run"], "tile": m["tile"], "month": f"{m['year']}-{m['month']}"})
     return sorted(out, key=lambda e: (e["run"], e["tile"], e["month"]))
+
+
+def jsonable(x):
+    """Plans carry (year, month) tuples; make them JSON friendly as 'YYYY-MM'."""
+    if isinstance(x, dict):
+        return {k: jsonable(v) for k, v in x.items()}
+    if isinstance(x, tuple) and len(x) == 2 and all(isinstance(i, int) for i in x):
+        return planner.fmt(x)
+    if isinstance(x, (list, tuple)):
+        return [jsonable(i) for i in x]
+    return x
 
 
 def load_basemaps() -> dict:
@@ -53,8 +70,61 @@ def _map_ref(key: str):
     return ref
 
 
-def create_app() -> FastAPI:
+MODE_INFO = {
+    "single": "one composite: the map of month M",
+    "seasonal": "anchor M plus the composites of M-3, M-6 and M-9",
+    "yearly": "the 12 composites M-11..M (temporal statistics and NDVI seasonality)",
+}
+
+
+class JobRequest(BaseModel):
+    tile: str
+    month: str
+    mode: str
+    run: str
+
+
+def load_cfg() -> Config:
+    path = Path(os.environ.get("LANDCOVER_V3_CONFIG", V3_ROOT / "configs" / "v3.yaml"))
+    try:
+        return load_config(path)
+    except Exception as e:
+        raise HTTPException(500, f"config {path.name}: {e}")
+
+
+def list_models(mode: str | None = None) -> list[dict]:
+    out = []
+    for ref in artifact("runs").list(delimiter=True).prefixes:
+        try:
+            man = read_manifest(artifact("runs", ref.key.strip("/")))
+        except Exception:
+            continue
+        if mode in (None, man.get("mode")):
+            out.append({"run": ref.key.strip("/").rsplit("/", 1)[-1], "mode": man.get("mode")})
+    return sorted(out, key=lambda r: r["run"])
+
+
+def validated_plan(req: JobRequest) -> dict:
+    cfg = load_cfg()
+    if req.mode not in MODES:
+        raise HTTPException(422, f"unknown mode {req.mode!r}")
+    if req.tile not in cfg.tiles.all:
+        raise HTTPException(422, f"{req.tile} is not a tile of the config")
+    try:
+        year, month = parse_month(req.month)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    if not re.fullmatch(r"[\w.\-]+", req.run) or not (artifact("runs", req.run) / "manifest.json").exists():
+        raise HTTPException(404, f"no model {req.run}")
+    found = read_manifest(artifact("runs", req.run)).get("mode")
+    if found != req.mode:
+        raise HTTPException(422, f"model {req.run} is a {found!r} model, not {req.mode!r}")
+    return planner.plan_job(req.tile, year, month, req.mode, req.run)
+
+
+def create_app(runner: jobs.JobRunner | None = None) -> FastAPI:
     app = FastAPI(title="landcover v3 UI")
+    runner = runner or jobs.JobRunner()
 
     @app.get("/api/health")
     def health():
@@ -67,6 +137,35 @@ def create_app() -> FastAPI:
     @app.get("/api/basemaps")
     def basemaps():
         return load_basemaps()
+
+    @app.get("/api/modes")
+    def modes():
+        return [{"id": m, "description": MODE_INFO[m]} for m in MODES]
+
+    @app.get("/api/config")
+    def config():
+        cfg = load_cfg()
+        return {"tiles": cfg.tiles.all, "window": {"start": cfg.window.start, "end": cfg.window.end}}
+
+    @app.get("/api/models")
+    def models(mode: str | None = None):
+        return list_models(mode)
+
+    @app.post("/api/plan")
+    def plan(req: JobRequest):
+        return jsonable(validated_plan(req))
+
+    @app.post("/api/jobs")
+    def start_job(req: JobRequest):
+        plan_ = validated_plan(req)
+        return jsonable(runner.submit(load_cfg(), plan_))
+
+    @app.get("/api/jobs/{job_id}")
+    def job(job_id: str):
+        j = runner.get(job_id)
+        if j is None:
+            raise HTTPException(404, "no such job")
+        return jsonable(j)
 
     @app.get("/api/class-maps")
     def class_maps():

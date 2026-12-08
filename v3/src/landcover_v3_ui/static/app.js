@@ -29,9 +29,58 @@
   }
   drawLegend(await j("/api/legend"));
   const sel = document.getElementById("maps");
-  const maps = await j("/api/class-maps");
-  for (const m of maps) sel.add(new Option(`${m.run} · ${m.tile} · ${m.month}`, m.key));
-  document.getElementById("empty").hidden = maps.length > 0;
+  async function loadMaps(select) {
+    const maps = await j("/api/class-maps");
+    sel.textContent = "";
+    for (const m of maps) sel.add(new Option(`${m.run} · ${m.tile} · ${m.month}`, m.key));
+    document.getElementById("empty").hidden = maps.length > 0;
+    if (select) sel.value = select;
+    return maps;
+  }
+  const maps = await loadMaps();
+
+  // mode selector -> models of that mode -> plan of the months it needs
+  const $ = (id) => document.getElementById(id);
+  const modes = await j("/api/modes"), cfg = await j("/api/config");
+  for (const m of modes) $("mode").add(new Option(m.id, m.id));
+  for (const t of cfg.tiles) $("tile").add(new Option(t, t));
+  $("month").value = cfg.window.end;
+  const body = () => ({ tile: $("tile").value, month: $("month").value, mode: $("mode").value, run: $("model").value });
+  async function post(u) {
+    const r = await fetch(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body()) });
+    const d = await r.json(); if (!r.ok) throw new Error(d.detail || r.status); return d;
+  }
+  async function showPlan() {
+    $("modeinfo").textContent = (modes.find(m => m.id === $("mode").value) || {}).description || "";
+    if (!$("model").value || !$("month").value) { $("plan").textContent = ""; return; }
+    try {
+      const p = await post("/api/plan");
+      $("plan").textContent = p.reuse ? `Class map exists (${p.map_key}): will be reused.` :
+        p.composites.map(c => `${c.role} ${c.wanted}` + (c.used !== c.wanted ? ` -> ${c.used}` : "") + `: ${c.status}`).join("\n");
+      $("plan").style.whiteSpace = "pre-line";
+    } catch (e) { $("plan").textContent = String(e); }
+  }
+  async function loadModels() {
+    const ms = await j("/api/models?mode=" + $("mode").value);
+    $("model").textContent = "";
+    for (const m of ms) $("model").add(new Option(m.run, m.run));
+    await showPlan();
+  }
+  $("mode").onchange = loadModels;
+  for (const id of ["model", "tile", "month"]) $(id).onchange = showPlan;
+  $("run").onclick = async () => {
+    try {
+      let job = await post("/api/jobs");
+      while (job.status === "queued" || job.status === "running") {
+        $("plan").textContent = `Job ${job.status}...`;
+        await new Promise(r => setTimeout(r, 2000));
+        job = await j("/api/jobs/" + job.id);
+      }
+      $("plan").textContent = job.status === "done" ? (job.reused ? "Reused existing map." : "Done.") : "Failed: " + job.error;
+      if (job.status === "done") { await loadMaps(job.map_key); show(job.map_key); }
+    } catch (e) { $("plan").textContent = String(e); }
+  };
+  await loadModels();
   sel.onchange = () => show(sel.value);
   map.on("click", async (e) => {
     if (!current) return;

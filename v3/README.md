@@ -164,5 +164,16 @@ Existing sample sets (key changed with the new feature set) are rebuilt by `samp
 It lists the maps under `predictions/<run>/<tile>/<tile>_YYYYMM.tif`, overlays the selected one on the basemap
 (`configs/basemaps.json`) in the 5 class colours (water, agricultural, building, other_human_made, other), with a legend
 whose checkboxes hide classes, and names the class under a click. It imports only `landcover_v3`
-(covered by `tests/test_import_boundary.py`); the old UI is untouched. Job running, AOI planning, statistics and
-exports of the old UI are not ported yet.
+(covered by `tests/test_import_boundary.py`); the old UI is untouched. AOI planning, statistics and exports of the old
+UI are not ported yet.
+
+### Mode selector and job planner (slice #87)
+
+The side panel picks a model type (single / seasonal / yearly), a model of that type (`runs/*/manifest.json`), a tile and a
+month. `landcover_v3.plan.plan_job` lists the composites the mode needs (M; M, M-3, M-6, M-9; M-11..M) and which of them
+to build (a missing composite or SCL water sidecar). A seasonal lag whose month is missing but whose neighbour (M-k-1,
+then M-k+1) exists uses the neighbour; with none nearby it is built, and if that month has no scenes the runner builds
+M-k-1, then M-k+1. If the class map of that run, tile and month already exists it is reused and nothing is built.
+API: `GET /api/modes`, `/api/models?mode=`, `POST /api/plan`, `POST /api/jobs`, `GET /api/jobs/<id>`. Jobs run one at a
+time; building needs the CDSE credentials of `composites build`. `LANDCOVER_V3_CONFIG` selects the config. There is no
+refine / parent-model control.

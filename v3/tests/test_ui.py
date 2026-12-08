@@ -96,3 +96,120 @@ def test_inspect_names_the_class_under_a_point(client):
     assert r["class"] == {"code": labels.AGRICULTURAL, "name": "agricultural"}
     far = client.get("/api/class-maps/inspect", params={"map": ref.key, "lat": 0, "lng": 0}).json()
     assert far == {"inside": False, "class": None}
+
+
+# ---- mode selector and job planner (#87) ----
+
+from pathlib import Path  # noqa: E402
+
+from landcover_v3.paths import composite_path, composite_water_path  # noqa: E402
+from landcover_v3_ui import jobs  # noqa: E402
+
+CONFIG = Path(__file__).parent.parent / "configs" / "v3.yaml"
+
+
+def make_run(name, mode):
+    from landcover_v3.paths import artifact
+    (artifact("runs", name) / "manifest.json").write_json({"mode": mode, "features": []})
+
+
+def touch(ref):
+    p = local(ref)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"x")
+
+
+@pytest.fixture
+def calls():
+    return {"build": [], "predict": []}
+
+
+@pytest.fixture
+def jclient(monkeypatch, calls):
+    monkeypatch.setenv("LANDCOVER_V3_CONFIG", str(CONFIG))
+
+    def build(items):
+        calls["build"].append(list(items))
+        for t, y, m in items:
+            touch(composite_path(t, y, m))
+            touch(composite_water_path(t, y, m))
+
+    def predict(run, tile, y, m, mode):
+        calls["predict"].append((run, tile, y, m, mode))
+        return write_map(run, y, m)
+
+    return TestClient(create_app(runner=jobs.JobRunner(build=build, predict=predict, threaded=False)))
+
+
+def test_modes_are_single_seasonal_yearly_and_models_carry_their_mode(jclient):
+    assert [m["id"] for m in jclient.get("/api/modes").json()] == ["single", "seasonal", "yearly"]
+    make_run("a", "seasonal")
+    make_run("b", "single")
+    assert {r["run"]: r["mode"] for r in jclient.get("/api/models").json()} == {"a": "seasonal", "b": "single"}
+    assert [r["run"] for r in jclient.get("/api/models", params={"mode": "single"}).json()] == ["b"]
+
+
+def test_plan_endpoint_lists_the_months_each_mode_needs(jclient):
+    make_run("a", "seasonal")
+    body = {"tile": TILE, "month": "2026-02", "mode": "seasonal", "run": "a"}
+    p = jclient.post("/api/plan", json=body).json()
+    assert [c["wanted"] for c in p["composites"]] == ["2026-02", "2025-11", "2025-08", "2025-05"]
+    assert len(p["build"]) == 4 and not p["reuse"]
+
+
+def test_plan_rejects_a_model_of_another_mode_and_bad_input(jclient):
+    make_run("a", "single")
+    ok = {"tile": TILE, "month": "2026-02", "mode": "single", "run": "a"}
+    assert jclient.post("/api/plan", json={**ok, "mode": "yearly"}).status_code == 422
+    assert jclient.post("/api/plan", json={**ok, "run": "nope"}).status_code == 404
+    assert jclient.post("/api/plan", json={**ok, "tile": "99ZZZ"}).status_code == 422
+    assert jclient.post("/api/plan", json={**ok, "month": "x"}).status_code == 422
+
+
+def test_job_builds_missing_composites_then_predicts_and_reruns_reuse_the_map(jclient, calls):
+    make_run("a", "seasonal")
+    body = {"tile": TILE, "month": "2026-02", "mode": "seasonal", "run": "a"}
+    job = jclient.post("/api/jobs", json=body).json()
+    done = jclient.get(f"/api/jobs/{job['id']}").json()
+    assert done["status"] == "done" and done["reused"] is False
+    assert len(calls["build"][0]) == 4 and len(calls["predict"]) == 1
+    assert done["map_key"] in [m["key"] for m in jclient.get("/api/class-maps").json()]
+    again = jclient.get(f"/api/jobs/{jclient.post('/api/jobs', json=body).json()['id']}").json()
+    assert again["status"] == "done" and again["reused"] is True
+    assert len(calls["build"]) == 1 and len(calls["predict"]) == 1
+
+
+def test_seasonal_lag_without_scenes_falls_back_to_a_neighbour_month(monkeypatch, calls):
+    monkeypatch.setenv("LANDCOVER_V3_CONFIG", str(CONFIG))
+    no_scenes = {(TILE, 2025, 11)}
+
+    def build(items):
+        calls["build"].append(list(items))
+        for t, y, m in items:
+            if (t, y, m) not in no_scenes:
+                touch(composite_path(t, y, m))
+                touch(composite_water_path(t, y, m))
+
+    c = TestClient(create_app(runner=jobs.JobRunner(
+        build=build, predict=lambda run, t, y, m, mode: write_map(run, y, m), threaded=False)))
+    make_run("a", "seasonal")
+    job = c.post("/api/jobs", json={"tile": TILE, "month": "2026-02", "mode": "seasonal", "run": "a"}).json()
+    done = c.get(f"/api/jobs/{job['id']}").json()
+    assert done["status"] == "done"
+    assert [(t, y, m) for t, y, m in calls["build"][1]] == [(TILE, 2025, 10)]   # M-3-1 tried after M-3 had no scenes
+
+
+def test_job_fails_when_the_anchor_has_no_scenes(monkeypatch):
+    monkeypatch.setenv("LANDCOVER_V3_CONFIG", str(CONFIG))
+    c = TestClient(create_app(runner=jobs.JobRunner(build=lambda items: None, predict=None, threaded=False)))
+    make_run("a", "single")
+    job = c.post("/api/jobs", json={"tile": TILE, "month": "2026-02", "mode": "single", "run": "a"}).json()
+    done = c.get(f"/api/jobs/{job['id']}").json()
+    assert done["status"] == "failed" and "2026-02" in done["error"]
+
+
+def test_no_refine_or_parent_model_controls_remain():
+    static = Path(__file__).parent.parent / "src" / "landcover_v3_ui" / "static"
+    text = "".join(f.read_text().lower() for f in (static / "index.html", static / "app.js"))
+    assert "refine" not in text and "parent" not in text and "stage" not in text
+    assert all(m in text for m in ("single", "seasonal", "yearly")) or "/api/modes" in text

@@ -18,6 +18,19 @@
 <body>
 <aside id="side">
   <h1 style="font-size:18px;margin:0 0 8px">Landcover <em>v3</em></h1>
+  <h2 style="font-size:14px;margin:0">New map</h2>
+  <label for="mode">Model type</label>
+  <select id="mode"></select>
+  <div id="modeinfo" style="color:#555;font-size:12px"></div>
+  <label for="model">Model</label>
+  <select id="model"></select>
+  <label for="tile">Tile</label>
+  <select id="tile"></select>
+  <label for="month">Month</label>
+  <input id="month" type="month" style="width:100%;margin:6px 0 12px">
+  <div id="plan" style="font-size:12px;color:#333;margin-bottom:8px"></div>
+  <button id="run">Plan and run</button>
+  <hr>
   <label for="maps">Class map</label>
   <select id="maps"></select>
   <div id="empty" hidden>No v3 predictions yet. Run <code>v3/run.sh predict …</code>.</div>
