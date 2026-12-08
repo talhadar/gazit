@@ -10,7 +10,7 @@ import numpy as np
 import pyarrow.parquet as pq
 
 from .config import Config
-from .features import drop_lags, feature_names
+from .features import drop_lags, enough_months, feature_names
 from .paths import sample_dir
 from .report import CLASS_NAMES
 from .runs import allocate_run, publish_run, staging_dir, utc_stamp
@@ -111,13 +111,23 @@ def sample_tiles(key: str) -> np.ndarray:
 def train_model(cfg: Config, key: str, mode: str = "single") -> Ref:
     """Train on the sample set ``key``; returns the run folder (model + manifest)."""
     X, y, samples = load_samples(key, mode)
+    tiles = sample_tiles(key)
+    min_months = None
+    if mode == "yearly":                  # train only on what inference will predict: >= min_valid_months valid months
+        min_months = cfg.model.min_valid_months
+        keep = enough_months(X, feature_names(mode), min_months)
+        if not keep.all():
+            X, y, tiles = X[keep], y[keep], tiles[keep]
+            samples = {**samples, "class_counts": {n: int((y == c).sum()) for c, n in CLASS_NAMES.items()}}
+        if not len(y):
+            raise ValueError(f"no sample has {min_months} valid months; lower model.min_valid_months")
     dropout = cfg.model.lag_dropout if mode == "seasonal" else None
     if dropout:
         X = drop_lags(X, feature_names(mode), dropout, np.random.default_rng([cfg.sampling.seed, 1]))
     params = lgb_params(cfg)
     tuning = None
     if cfg.model.n_trials > 0:
-        params, tuning = tune_params(cfg, X, y, sample_tiles(key))
+        params, tuning = tune_params(cfg, X, y, tiles)
     prior = None
     if cfg.model.prior_correction:
         from .report import tile_class_counts
@@ -141,6 +151,7 @@ def train_model(cfg: Config, key: str, mode: str = "single") -> Ref:
             "labels": {"fingerprint": samples["label_fingerprint"]},
             "params": params, "num_rounds": cfg.model.num_rounds, "seed": cfg.sampling.seed,
             "tuning": tuning, "prior_correction": prior, "lag_dropout": dropout,
+            "min_valid_months": min_months, "n_train_rows": int(len(y)),
             "config_hash": cfg.hash(), "train_tiles": samples["tiles"],
             "versions": {"lightgbm": lgb.__version__, "numpy": np.__version__, "python": platform.python_version()},
             "created": datetime.now(timezone.utc).isoformat()}

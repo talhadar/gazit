@@ -370,6 +370,14 @@ class Model(_Strict):
     cv_folds: int = 3                # tile-grouped folds per trial (capped at the number of training tiles)
     prior_correction: bool = False   # at inference, reweight toward the training tiles' natural class frequencies
     lag_dropout: float = 0.12        # seasonal training: chance per row and lag that the lag's features are blanked
+    min_valid_months: int = 6        # yearly mode: fewer valid months (of the 12) in the stack = nodata / not trained on
+
+    @field_validator("min_valid_months")
+    @classmethod
+    def _min_months(cls, v: int) -> int:
+        if not 1 <= v <= 12:
+            raise ValueError("min_valid_months must be in [1, 12]")
+        return v
 
     @field_validator("lag_dropout")
     @classmethod

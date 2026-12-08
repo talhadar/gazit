@@ -5,7 +5,7 @@ to the first months). Each month draws fresh pixels (never one already drawn for
 (static OSM labels with the water overlay): unlabelled and partially covered boundary pixels and pixels whose anchor
 composite is invalid are not candidates. A class with fewer than ``min_class_pixels`` pixels in the tile contributes
 nothing; a month with too few candidates contributes all it has. The rows (``rows.parquet``) are reused by every
-mode; each mode's features live in their own file (``single.parquet``, ``seasonal.parquet``; a month's lags wrap cyclically inside the window). The set is keyed by everything that
+mode; each mode's features live in their own file (``single.parquet``, ``seasonal.parquet``, ``yearly.parquet``; a month's lags and 12-month stack wrap cyclically inside the window). The set is keyed by everything that
 determines its rows, including the label fingerprint.
 """
 from __future__ import annotations
@@ -24,15 +24,16 @@ import rasterio
 from .config import Config
 from contextlib import ExitStack
 
-from .features import LAGS, QUALITY_NODATA, cyclic_lags, feature_names
+from .features import LAGS, QUALITY_NODATA, cyclic_lags, cyclic_year, feature_names
 from .paths import composite_path, composite_water_path, label_meta_path, sample_dir, sample_part_path
 from .report import CLASS_NAMES, sampleable_classes, tile_class_counts
 from .storage import Ref
-from .tileio import seasonal_features_at
+from .tileio import seasonal_features_at, yearly_features_at
 from .water import monthly_labels
 
 log = logging.getLogger("landcover_v3.sample")
 
+STORED = [*feature_names("seasonal"), *feature_names("yearly")[len(feature_names("single")):]]   # columns of a part
 ID_COLUMNS = ("tile", "year", "month", "row", "col", "label")
 ROWS_FILE = "rows.parquet"
 
@@ -54,7 +55,7 @@ def sample_key(cfg: Config, tiles: list[str], fingerprint: str) -> str:
     payload = {"seed": cfg.sampling.seed, "n": cfg.sampling.per_class_per_tile, "tiles": sorted(tiles),
                "months": cfg.window.months(), "min_class_pixels": cfg.labels.min_class_pixels,
                "labels": fingerprint, "features": feature_names("single"),
-               "seasonal_features": feature_names("seasonal")}
+               "seasonal_features": feature_names("seasonal"), "yearly_features": feature_names("yearly")}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -115,7 +116,11 @@ def sample_tile(cfg: Config, tile: str, key: str) -> Ref:
                 owed[c] += quota - len(d)
             idx = np.concatenate([d for _, d in drawn]) if drawn else np.empty(0, np.int64)
             rows, cols = idx // label.shape[1], idx % label.shape[1]
-            names, feats = seasonal_features_at(cp, lag_paths, rows, cols, m)
+            year = cyclic_year(cfg.window.months(), (y, m))
+            year_paths = [stack.enter_context(composite_path(tile, *c).read()) if c in months else None for c in year]
+            _, seasonal = seasonal_features_at(cp, lag_paths, rows, cols, m)
+            _, yearly = yearly_features_at(cp, year_paths, [c[1] for c in year], rows, cols, m)
+            feats = np.concatenate([seasonal, yearly[:, len(feature_names("single")):]], axis=1)
         parts.append({"tile": np.full(len(idx), tile), "year": np.full(len(idx), y, np.int16),
                       "month": np.full(len(idx), m, np.int8), "row": rows.astype(np.int32),
                       "col": cols.astype(np.int32), "label": label.ravel()[idx].astype(np.uint8), "feats": feats})
@@ -123,7 +128,7 @@ def sample_tile(cfg: Config, tile: str, key: str) -> Ref:
     cols_ = {k: np.concatenate([p[k] for p in parts]) for k in ID_COLUMNS}
     feats = np.concatenate([p["feats"] for p in parts])
     table = {k: pa.array(v) for k, v in cols_.items()}
-    table.update({n: pa.array(feats[:, j]) for j, n in enumerate(feature_names("seasonal"))})
+    table.update({n: pa.array(feats[:, j]) for j, n in enumerate(STORED)})
     with out.write() as tmp:
         pq.write_table(pa.table(table), tmp, compression="zstd")
     return out
@@ -151,20 +156,22 @@ def build_samples(cfg: Config, tiles: list[str] | None = None, force: bool = Fal
         with part.read() as p:
             tables.append(pq.read_table(p))
     table = pa.concat_tables(tables)
-    single_names, seasonal_names = feature_names("single"), feature_names("seasonal")
+    single_names, seasonal_names, yearly_names = (feature_names(m) for m in ("single", "seasonal", "yearly"))
     with (folder / ROWS_FILE).write() as tmp:
         pq.write_table(table.select(list(ID_COLUMNS)), tmp, compression="zstd")
     with (folder / "single.parquet").write() as tmp:
         pq.write_table(table.select(single_names), tmp, compression="zstd")
     with (folder / "seasonal.parquet").write() as tmp:
         pq.write_table(table.select(seasonal_names), tmp, compression="zstd")
+    with (folder / "yearly.parquet").write() as tmp:
+        pq.write_table(table.select(yearly_names), tmp, compression="zstd")
     labels = table["label"].to_numpy()
     (folder / "manifest.json").write_json({
         "key": key, "seed": cfg.sampling.seed, "per_class_per_tile": cfg.sampling.per_class_per_tile,
         "tiles": tiles, "months": [f"{y}-{m:02d}" for y, m in cfg.window.months()],
         "label_fingerprint": fp, "n_rows": int(table.num_rows),
         "class_counts": {CLASS_NAMES[c]: int((labels == c).sum()) for c in CLASS_NAMES},
-        "features": {"single": single_names, "seasonal": seasonal_names}, "config_hash": cfg.hash(),
+        "features": {"single": single_names, "seasonal": seasonal_names, "yearly": yearly_names}, "config_hash": cfg.hash(),
         "created": datetime.now(timezone.utc).isoformat()}, indent=2)
     for t in tiles:
         sample_part_path(key, t).delete()

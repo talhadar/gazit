@@ -152,7 +152,7 @@ def prediction_path(run: str, tile: str, year: int, month: int) -> Ref:
 
 
 def prediction_meta_path(run: str, tile: str, year: int, month: int) -> Ref:
-    """Sidecar of a prediction: the lag months a seasonal map actually used."""
+    """Sidecar of a prediction: the lag months a seasonal map (or the months a yearly map) actually used."""
     return artifact("predictions", f"{run}/{tile}/{tile}_{year}{month:02d}.json")
 
 

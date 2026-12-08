@@ -139,3 +139,21 @@ A missing or invalid lag pixel is NaN; a missing anchor pixel is nodata.
   `predictions/<run>/<tile>/<tile>_<YYYYMM>.json`.
 
 Existing sample sets (key changed with the new feature set) are rebuilt by `sample`.
+
+## Yearly mode (`--mode yearly`)
+
+Features of the map for month M: the single features of the anchor composite plus, over the rolling 12-month stack
+M-11..M, `n_valid12` (months with a valid pixel), mean/std/min/max of NDVI, NDBI and MNDWI (`*_12`), and NDVI
+seasonality: amplitude (`ndvi_amp12` = max - min), `ndvi_peak_month` (calendar month of the maximum) and a
+least-squares first-harmonic fit over the calendar months (`ndvi_h1_amp`, `ndvi_h1_cos`, `ndvi_h1_sin`).
+
+* **Nodata** where the anchor is invalid or fewer than `model.min_valid_months` (default 6) of the 12 months are valid
+  (a missing composite counts as invalid).
+* **Training** uses the same sampled rows as single (`sample` also writes `yearly.parquet`). The stack is the window's
+  months in order ending at M, wrapping cyclically inside the window (anchor 2026-01 in Dec 2025..Nov 2026 ->
+  2025-12 .. 2026-01 rotated). Rows below the minimum are not trained on; the manifest records `min_valid_months` and
+  `n_train_rows`.
+* **Inference** uses the real months M-11..M. The months found are written to the GeoTIFF tag `months_used` and to the
+  sidecar `predictions/<run>/<tile>/<tile>_<YYYYMM>.json` (`months_used`, `months_missing`).
+
+Existing sample sets (key changed with the new feature set) are rebuilt by `sample`.

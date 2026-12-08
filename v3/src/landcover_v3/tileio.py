@@ -10,7 +10,7 @@ import rasterio
 from rasterio.windows import Window
 
 from .features import (HALO, LAGS, QUALITY_NODATA, feature_names, lag_point_features, seasonal_features,
-                       seasonal_names, single_features)
+                       seasonal_names, series_features, single_features, yearly_features, yearly_names)
 
 BLOCK = 512
 
@@ -76,5 +76,30 @@ def seasonal_features_at(path, lag_paths: dict, rows: np.ndarray, cols: np.ndarr
                 continue
             _, f = single_features(read_padded(ds, r0, c0, h, w), month)
             f = seasonal_features(f[HALO:HALO + h, HALO:HALO + w], read_lags(lag_dss, r0, c0, h, w))
+            out[sel] = f[rows[sel] - r0, cols[sel] - c0]
+    return names, out
+
+
+def read_series(dss: list, row0: int, col0: int, h: int, w: int) -> np.ndarray:
+    """``(T, h, w, 4)`` NDVI / NDBI / MNDWI / valid flag of each month's composite (None = missing composite, all NaN)."""
+    return np.stack([series_features(None if ds is None else ds.read(window=Window(col0, row0, w, h)), (h, w))
+                     for ds in dss])
+
+
+def yearly_features_at(path, stack_paths: list, stack_months: list[int], rows: np.ndarray, cols: np.ndarray,
+                       month: int) -> tuple[list[str], np.ndarray]:
+    """Yearly features (single columns first) at the given pixels. ``stack_paths`` are the local composite paths
+    of the 12-month stack, oldest first, anchor last (None = missing)."""
+    names = yearly_names(feature_names("single"))
+    out = np.full((len(rows), len(names)), np.nan, np.float32)
+    with ExitStack() as stack:
+        ds = stack.enter_context(rasterio.open(path))
+        dss = [None if p is None else stack.enter_context(rasterio.open(p)) for p in stack_paths]
+        for r0, c0, h, w in blocks(ds.shape):
+            sel = np.flatnonzero((rows >= r0) & (rows < r0 + h) & (cols >= c0) & (cols < c0 + w))
+            if not len(sel):
+                continue
+            _, f = single_features(read_padded(ds, r0, c0, h, w), month)
+            f = yearly_features(f[HALO:HALO + h, HALO:HALO + w], read_series(dss, r0, c0, h, w), stack_months)
             out[sel] = f[rows[sel] - r0, cols[sel] - c0]
     return names, out

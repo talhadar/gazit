@@ -107,6 +107,7 @@ model:                        # LightGBM multiclass; the seed is sampling.seed
   cv_folds: 3                 # tile-grouped folds per trial
   prior_correction: false     # at inference reweight toward the training tiles' natural class frequencies
   lag_dropout: 0.12           # seasonal mode: per row and lag, the chance a lag's features are blanked in training
+  min_valid_months: 6         # yearly mode: pixels with fewer valid months of the 12 are nodata (and not trained on)
 evaluation:                   # acceptance gates, checked on every holdout tile
   macro_f1: 0.75
   building_f1: 0.70
