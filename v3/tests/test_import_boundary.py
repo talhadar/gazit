@@ -1,9 +1,10 @@
 """v3 must not import the old packages (v1 ``landcover``, ``landcover_v2``, ``landcover_ui``), so they can be
-deleted by removing folders. Checked on every module of the v3 package."""
+deleted by removing folders. Checked on every module of the v3 package and of the v3 UI package."""
 import ast
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[1] / "src" / "landcover_v3"
+SRC = Path(__file__).resolve().parents[1] / "src"
+PACKAGES = ("landcover_v3", "landcover_v3_ui")
 FORBIDDEN = {"landcover", "landcover_v2", "landcover_ui"}
 
 
@@ -21,8 +22,8 @@ def violations(source: str) -> list[str]:
 
 
 def test_v3_sources_import_nothing_old():
-    files = list(SRC.rglob("*.py"))
-    assert files
+    files = [f for pkg in PACKAGES for f in (SRC / pkg).rglob("*.py")]
+    assert any("landcover_v3_ui" in f.parts for f in files)
     found = {str(f.relative_to(SRC)): violations(f.read_text()) for f in files}
     assert {k: v for k, v in found.items() if v} == {}
 

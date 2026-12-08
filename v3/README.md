@@ -157,3 +157,12 @@ least-squares first-harmonic fit over the calendar months (`ndvi_h1_amp`, `ndvi_
   sidecar `predictions/<run>/<tile>/<tile>_<YYYYMM>.json` (`months_used`, `months_missing`).
 
 Existing sample sets (key changed with the new feature set) are rebuilt by `sample`.
+
+## UI (slice #86)
+
+`v3/run-ui.sh [--port 8766] [--open]` starts the v3 UI (package `landcover_v3_ui`, needs `uv sync --project v3 --group ui`).
+It lists the maps under `predictions/<run>/<tile>/<tile>_YYYYMM.tif`, overlays the selected one on the basemap
+(`configs/basemaps.json`) in the 5 class colours (water, agricultural, building, other_human_made, other), with a legend
+whose checkboxes hide classes, and names the class under a click. It imports only `landcover_v3`
+(covered by `tests/test_import_boundary.py`); the old UI is untouched. Job running, AOI planning, statistics and
+exports of the old UI are not ported yet.

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Landcover v3</title>
+<link rel="stylesheet" href="/static/vendor/leaflet.css">
+<style>
+  body { margin: 0; font: 14px system-ui, sans-serif; display: flex; height: 100vh; }
+  #side { width: 300px; padding: 14px; overflow: auto; border-right: 1px solid #ccc; box-sizing: border-box; }
+  #map { flex: 1; }
+  select { width: 100%; margin: 6px 0 12px; }
+  .row { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+  .sw { width: 16px; height: 16px; border-radius: 3px; border: 1px solid #0003; }
+  #pixel { margin-top: 12px; color: #444; }
+</style>
+</head>
+<body>
+<aside id="side">
+  <h1 style="font-size:18px;margin:0 0 8px">Landcover <em>v3</em></h1>
+  <label for="maps">Class map</label>
+  <select id="maps"></select>
+  <div id="empty" hidden>No v3 predictions yet. Run <code>v3/run.sh predict …</code>.</div>
+  <h2 style="font-size:14px">Legend</h2>
+  <div id="legend"></div>
+  <div id="pixel"></div>
+</aside>
+<div id="map"></div>
+<script src="/static/vendor/leaflet.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
