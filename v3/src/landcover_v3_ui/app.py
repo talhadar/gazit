@@ -10,8 +10,8 @@ import os
 import re
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from pydantic import BaseModel
@@ -21,8 +21,11 @@ from landcover_v3.config import Config, load_config, parse_month
 from landcover_v3.features import MODES
 from landcover_v3.paths import V3_ROOT, artifact
 from landcover_v3.runs import read_manifest
+from landcover_v3.storage import read_all
 
-from . import classes, jobs, render
+from shapely.geometry import mapping, shape
+
+from . import classes, classmap, compare, export, geo, jobs, polygons, render
 
 STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_BASEMAPS = Path(__file__).resolve().parents[2] / "configs" / "basemaps.json"
@@ -75,6 +78,86 @@ MODE_INFO = {
     "seasonal": "anchor M plus the composites of M-3, M-6 and M-9",
     "yearly": "the 12 composites M-11..M (temporal statistics and NDVI seasonality)",
 }
+
+
+MAX_POLYGON_BYTES = 5_000_000
+MAX_MAPS = 24
+POLYGON_PROBLEM = "X-Polygon-Problem"
+MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def _polygon_or_404(poly: str) -> tuple[dict, object]:
+    """A registered statistics polygon: ``({id, name, area_m2}, WGS84 geometry)``; 404 for an unknown id."""
+    try:
+        stored = polygons.load(poly)
+    except LookupError as e:
+        raise HTTPException(404, str(e), headers={POLYGON_PROBLEM: "unknown"})
+    geom = shape(stored["geometry"])
+    return {"id": poly, "name": stored["name"], "area_m2": geo.geodesic_area_m2(geom)}, geom
+
+
+def map_stats(ref, poly: str | None = None) -> dict:
+    """Pixels per v3 class, nodata and classified total of one class map, optionally clipped to a polygon.
+
+    Only the 5 v3 classes are counted; percentages are of what is shown.
+    """
+    info = None
+    try:
+        if poly is None:
+            res = classmap.cached_count_classes(ref)
+        else:
+            info, geom = _polygon_or_404(poly)
+            res = classmap.cached_count_classes_in_polygon(ref, geom, poly)
+    except classmap.PolygonTooSmallError as e:
+        raise HTTPException(422, str(e), headers={POLYGON_PROBLEM: "too-small"})
+    except classmap.ClassMapError as e:
+        raise HTTPException(422, str(e))
+    counts = {c: n for c, n in res["counts"].items() if int(c) in classes.NAMES}
+    out = {**res, "counts": counts, "total": int(sum(counts.values()))}
+    if info is not None:
+        out |= {"coverage": out["total"] / res["polygon_pixels"], "polygon": info}
+    return out
+
+
+def map_side(key: str) -> dict:
+    """One side of a comparison: a class map addressed by its key, with the 5-class legend."""
+    ref = _map_ref(key)
+    m = KEY_RE.match(key)
+    year, month = int(m["year"]), int(m["month"])
+    return {"ref": ref, "legend": classes.legend(), "model": m["run"], "job": m["run"], "area": m["tile"],
+            "ym": (year, month), "label": f"{MONTH_ABBR[month - 1]} {year}", "file": ref.name}
+
+
+def compare_pair(a: str, b: str, poly: str | None = None) -> tuple[dict, list[dict]]:
+    info = geom = None
+    if poly is not None:
+        info, geom = _polygon_or_404(poly)
+    sides = [map_side(a), map_side(b)]
+    stats = [map_stats(s["ref"], poly) for s in sides]
+    try:
+        with read_all([sides[0]["ref"], sides[1]["ref"]]) as (pa, pb):
+            tr = classmap.transition_matrix(pa, pb, mask=geom)
+    except classmap.PolygonTooSmallError as e:
+        raise HTTPException(422, str(e), headers={POLYGON_PROBLEM: "too-small"})
+    except classmap.ClassMapError as e:
+        raise HTTPException(422, str(e))
+    if tr["available"]:
+        keep = [i for i, c in enumerate(tr["codes"]) if c in classes.NAMES]      # only the 5 classes
+        matrix = [[tr["matrix"][i][j] for j in keep] for i in keep]
+        total = sum(map(sum, matrix))
+        tr = {**tr, "codes": [tr["codes"][i] for i in keep], "matrix": matrix,
+              "excluded": tr["excluded"] + tr["total"] - total, "total": total}
+        tr["top"] = classmap.top_changes(tr["codes"], tr["matrix"])
+    side = lambda i: {k: sides[i][k] for k in ("label", "job", "model", "file")} | stats[i]    # noqa: E731
+    warns = compare.warnings(sides[0]["model"], sides[1]["model"], sides[0]["legend"], sides[1]["legend"])
+    if info is not None:
+        warns += compare.coverage_warnings(stats[0], stats[1], sides[0]["label"], sides[1]["label"])
+    result = {"transitions": tr, "from": side(0), "to": side(1),
+              "classes": compare.class_table(stats[0], stats[1], sides[0]["legend"], sides[1]["legend"]),
+              "warnings": warns}
+    if info is not None:
+        result["polygon"] = info
+    return result, sides
 
 
 class JobRequest(BaseModel):
@@ -198,6 +281,94 @@ def create_app(runner: jobs.JobRunner | None = None) -> FastAPI:
                 return render.inspect(local, lat, lng)
         except render.RenderError as e:
             raise HTTPException(422, str(e))
+
+    @app.post("/api/stats-polygon")
+    async def register_stats_polygon(request: Request):
+        """Register the single polygon that clips statistics. Body: ``{geojson, filename}``."""
+        raw = await request.body()
+        if len(raw) > MAX_POLYGON_BYTES + 4096:
+            raise HTTPException(413, "file is too large (5 MB at most)")
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            raise HTTPException(422, "invalid JSON")
+        if not isinstance(body, dict) or not isinstance(body.get("geojson"), dict):
+            raise HTTPException(422, "missing 'geojson'")
+        filename = body.get("filename")
+        try:
+            sp = geo.parse_single_polygon(body["geojson"], filename if isinstance(filename, str) else None)
+        except geo.AoiError as e:
+            raise HTTPException(422, str(e))
+        pid = polygons.register(sp.geometry, sp.name)
+        feature = {"type": "Feature", "properties": {"name": sp.name}, "geometry": mapping(sp.geometry)}
+        return {"id": pid, "name": sp.name, "geojson": feature, "area_m2": geo.geodesic_area_m2(sp.geometry),
+                "warnings": sp.warnings}
+
+    @app.get("/api/class-maps/stats")
+    def stats(map: str, poly: str | None = None):
+        """Pixels per class (5 v3 classes), nodata and classified total; clipped to ``poly`` when given."""
+        return map_stats(_map_ref(map), poly)
+
+    @app.get("/api/compare")
+    def compare_maps(a: str, b: str, poly: str | None = None):
+        """Per-class comparison of two class maps (``a`` is From), optionally inside a registered polygon."""
+        return compare_pair(a, b, poly)[0]
+
+    def _file_ym(side: dict) -> str:
+        return f"{side['ym'][0]}{side['ym'][1]:02d}"
+
+    def _download(data: bytes, media: str, name: str) -> Response:
+        return Response(data, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"',
+                                                         "Access-Control-Expose-Headers": "Content-Disposition"})
+
+    @app.get("/api/export/excel")
+    def export_excel(a: str, b: str, m: list[str] = Query(default=[]), how: str = "rule", note: str = "",
+                     poly: str | None = None):
+        """Workbook for the From/To pair plus the time series of every loaded map ``m``, on the 5 classes."""
+        if how not in export.HOW:
+            raise HTTPException(422, "how must be 'rule' or 'hand'")
+        if len(m) > MAX_MAPS:
+            raise HTTPException(422, f"at most {MAX_MAPS} class maps can be exported together")
+        result, sides = compare_pair(a, b, poly)
+        loaded = []
+        for key in dict.fromkeys([a, b, *m]):
+            side = sides[0] if key == a else sides[1] if key == b else map_side(key)
+            if side["area"] != sides[0]["area"]:
+                raise HTTPException(422, "class maps of different tiles cannot be exported together")
+            st = map_stats(side["ref"], poly)
+            loaded.append({"label": side["label"], "job": side["job"], "total": st["total"], "nodata": st["nodata"],
+                           "ym": side["ym"],
+                           **({"coverage": st["coverage"], "pixel_area_m2": st["pixel_area_m2"]} if poly else {}),
+                           "classes": [{"code": c, "name": classes.NAMES[c], "pixels": n,
+                                        "pct": n / st["total"] * 100 if st["total"] else 0.0}
+                                       for c, n in sorted((int(k), v) for k, v in st["counts"].items())]})
+        loaded.sort(key=lambda x: (x["ym"], x["job"]))
+        info = {"area": sides[0]["area"], "how": how, "note": note[:500], "loaded": loaded}
+        if poly:
+            p = result["polygon"]
+            info["polygon"] = {"name": p["name"], "area_m2": p["area_m2"], "geojson": polygons.load(p["id"])["geometry"]}
+        name = export.file_name(sides[0]["area"], _file_ym(sides[0]), _file_ym(sides[1]), info.get("polygon", {}).get("name"))
+        return _download(export.build_workbook(info, loaded, result),
+                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", name)
+
+    def _chart(kind: str, build, a: str, b: str, poly: str | None) -> Response:
+        result, sides = compare_pair(a, b, poly)
+        info = {"area": sides[0]["area"]} | ({"polygon": {"name": result["polygon"]["name"]}} if "polygon" in result else {})
+        try:
+            data = build(info, result)
+        except ValueError as e:
+            raise HTTPException(422, f"No {kind} chart: {e}")
+        name = export.chart_file_name(kind, sides[0]["area"], _file_ym(sides[0]), _file_ym(sides[1]),
+                                      result.get("polygon", {}).get("name"))
+        return _download(data, "image/png", name)
+
+    @app.get("/api/export/bar")
+    def export_bar(a: str, b: str, poly: str | None = None):
+        return _chart("bars", export.build_bar_chart, a, b, poly)
+
+    @app.get("/api/export/flow")
+    def export_flow(a: str, b: str, poly: str | None = None):
+        return _chart("flow", export.build_flow_chart, a, b, poly)
 
     @app.get("/")
     def index():

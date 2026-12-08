@@ -234,3 +234,137 @@ def test_seasonal_lag_falls_back_to_the_following_month_when_the_previous_has_no
     assert done["status"] == "done"
     assert [b[0][1:] for b in calls["build"][1:]] == [(2025, 10), (2025, 12)]
     assert any("using 2025-12" in line for line in done["log"])
+
+
+# ---- stats, polygon stats, exports and compare on the 5 classes (#88) ----
+
+import json  # noqa: E402
+
+FIVE = np.array([[0, 1, 2, 3], [4, 0, 1, 2], [3, 4, 0, 255], [1, 1, 1, 1]], np.uint8)
+NAMES5 = ["water", "agricultural", "building", "other_human_made", "other"]
+
+
+def polygon_body(pix=(1, 1, 3, 3)):
+    """A GeoJSON square over map pixels [col0,row0,col1,row1) of write_map's grid (10 m pixels, EPSG:32636)."""
+    from rasterio.warp import transform
+    c0, r0, c1, r1 = pix
+    pts = [(500000 + c * 10, 3500000 - r * 10) for c, r in ((c0, r0), (c1, r0), (c1, r1), (c0, r1), (c0, r0))]
+    xs, ys = transform("EPSG:32636", "EPSG:4326", [p[0] for p in pts], [p[1] for p in pts])
+    return {"geojson": {"type": "Feature", "properties": {"name": "sq"},
+                        "geometry": {"type": "Polygon", "coordinates": [list(zip(xs, ys))]}}, "filename": "sq.geojson"}
+
+
+def test_stats_count_the_five_classes_and_nodata(client):
+    ref = write_map(data=FIVE)
+    s = client.get("/api/class-maps/stats", params={"map": ref.key}).json()
+    assert s["counts"] == {"0": 3, "1": 6, "2": 2, "3": 2, "4": 2}
+    assert s["nodata"] == 1 and s["total"] == 15
+
+
+def test_stats_ignore_codes_outside_the_five_classes(client):
+    ref = write_map(data=np.array([[0, 7], [9, 1]], np.uint8))
+    s = client.get("/api/class-maps/stats", params={"map": ref.key}).json()
+    assert s["counts"] == {"0": 1, "1": 1} and s["total"] == 2
+
+
+def test_polygon_stats_report_polygon_coverage_and_name(client):
+    ref = write_map(data=FIVE)
+    poly = client.post("/api/stats-polygon", json=polygon_body()).json()
+    s = client.get("/api/class-maps/stats", params={"map": ref.key, "poly": poly["id"]}).json()
+    assert s["polygon_pixels"] == 4 and s["total"] == 4
+    assert s["polygon"]["name"] == "sq" and s["coverage"] == 1.0
+
+
+def test_polygon_stats_exact_counts(client):
+    ref = write_map(data=FIVE)
+    poly = client.post("/api/stats-polygon", json=polygon_body((1, 1, 3, 3))).json()
+    s = client.get("/api/class-maps/stats", params={"map": ref.key, "poly": poly["id"]}).json()
+    # rows 1-2, cols 1-2 of FIVE: [[0,1],[4,0]]
+    assert s["counts"] == {"0": 2, "1": 1, "4": 1}
+
+
+def test_unknown_and_bad_polygons_are_rejected(client):
+    ref = write_map(data=FIVE)
+    r = client.get("/api/class-maps/stats", params={"map": ref.key, "poly": "0" * 16})
+    assert r.status_code == 404
+    assert client.post("/api/stats-polygon", json={"geojson": {"type": "Point", "coordinates": [0, 0]}}).status_code == 422
+
+
+def test_compare_table_uses_the_five_classes_and_their_colours(client):
+    a = write_map("r1", 2026, 1, FIVE)
+    b = write_map("r1", 2026, 2, np.where(FIVE == 1, 4, FIVE).astype(np.uint8))
+    r = client.get("/api/compare", params={"a": a.key, "b": b.key}).json()
+    assert [c["name"] for c in r["classes"]] == NAMES5
+    assert [tuple(c["color"]) for c in r["classes"]] == [classes.COLOURS[i] for i in range(5)]
+    agri = r["classes"][1]
+    assert agri["from"]["pixels"] == 6 and agri["to"]["pixels"] == 0
+    assert r["transitions"]["codes"] == [0, 1, 2, 3, 4]
+    assert r["warnings"] == []
+    assert any(t["from"] == 1 and t["to"] == 4 for t in r["transitions"]["top"])
+
+
+def test_compare_inside_a_polygon_reports_coverage(client):
+    a = write_map("r1", 2026, 1, FIVE)
+    b = write_map("r1", 2026, 2, FIVE)
+    poly = client.post("/api/stats-polygon", json=polygon_body()).json()
+    r = client.get("/api/compare", params={"a": a.key, "b": b.key, "poly": poly["id"]}).json()
+    assert r["polygon"]["name"] == "sq" and r["from"]["total"] == 4
+
+
+def test_compare_warns_when_the_models_differ(client):
+    a = write_map("r1", 2026, 1, FIVE)
+    b = write_map("r2", 2026, 2, FIVE)
+    assert "different models" in client.get("/api/compare", params={"a": a.key, "b": b.key}).json()["warnings"][0]
+
+
+def test_excel_export_has_the_five_classes(client):
+    from openpyxl import load_workbook
+    a = write_map("r1", 2026, 1, FIVE)
+    b = write_map("r1", 2026, 3, np.where(FIVE == 1, 4, FIVE).astype(np.uint8))
+    r = client.get("/api/export/excel", params={"a": a.key, "b": b.key, "m": [a.key, b.key]})
+    assert r.status_code == 200 and ".xlsx" in r.headers["content-disposition"]
+    wb = load_workbook(io.BytesIO(r.content))
+    assert wb.sheetnames[:3] == ["Info", "Class stats", "Comparison"]
+    names = [row[1].value for row in wb["Comparison"].iter_rows(min_row=2, max_row=6)]
+    assert names == NAMES5
+    series = {row[3].value for row in wb["Class stats"].iter_rows(min_row=2)}
+    assert series == set(NAMES5)
+
+
+def test_excel_export_inside_a_polygon_adds_hectares(client):
+    from openpyxl import load_workbook
+    a = write_map("r1", 2026, 1, FIVE)
+    b = write_map("r1", 2026, 2, FIVE)
+    poly = client.post("/api/stats-polygon", json=polygon_body()).json()
+    r = client.get("/api/export/excel", params={"a": a.key, "b": b.key, "poly": poly["id"]})
+    wb = load_workbook(io.BytesIO(r.content))
+    assert wb["Class stats"]["I1"].value == "Area (ha)"
+    assert "_sq.xlsx" in r.headers["content-disposition"]
+
+
+def test_bar_and_flow_charts_are_png_downloads(client):
+    pytest.importorskip("matplotlib")
+    a = write_map("r1", 2026, 1, FIVE)
+    b = write_map("r1", 2026, 2, np.where(FIVE == 1, 4, FIVE).astype(np.uint8))
+    for kind in ("bar", "flow"):
+        r = client.get(f"/api/export/{kind}", params={"a": a.key, "b": b.key})
+        assert r.status_code == 200 and r.content[:4] == b"\x89PNG"
+        assert "attachment" in r.headers["content-disposition"]
+
+
+def test_exports_reject_maps_of_different_tiles(client):
+    a = write_map("r1", 2026, 1, FIVE)
+    other = prediction_path("r1", "36RXV", 2026, 2)
+    with other.write() as p, rasterio.open(p, "w", driver="GTiff", height=2, width=2, count=1, dtype="uint8",
+                                           crs="EPSG:32636", transform=from_origin(500000, 3500000, 10, 10)) as d:
+        d.write(np.zeros((2, 2), np.uint8), 1)
+    r = client.get("/api/export/excel", params={"a": a.key, "b": a.key, "m": [other.key]})
+    assert r.status_code == 422
+
+
+def test_ui_has_stats_compare_and_export_controls():
+    static = Path(__file__).parent.parent / "src" / "landcover_v3_ui" / "static"
+    text = (static / "index.html").read_text() + (static / "app.js").read_text()
+    for needle in ("/api/class-maps/stats", "/api/compare", "/api/export/excel", "/api/export/bar",
+                   "/api/export/flow", "/api/stats-polygon"):
+        assert needle in text
