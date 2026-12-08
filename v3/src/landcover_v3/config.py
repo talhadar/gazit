@@ -369,6 +369,14 @@ class Model(_Strict):
     n_trials: int = 0                # Optuna trials with tile-grouped CV; 0 = no tuning (params used as given)
     cv_folds: int = 3                # tile-grouped folds per trial (capped at the number of training tiles)
     prior_correction: bool = False   # at inference, reweight toward the training tiles' natural class frequencies
+    lag_dropout: float = 0.12        # seasonal training: chance per row and lag that the lag's features are blanked
+
+    @field_validator("lag_dropout")
+    @classmethod
+    def _dropout(cls, v: float) -> float:
+        if not 0 <= v < 1:
+            raise ValueError("lag_dropout must be in [0, 1)")
+        return v
 
     @field_validator("n_trials")
     @classmethod

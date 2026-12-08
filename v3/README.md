@@ -122,3 +122,20 @@ label raster is missing or stale are listed as such and make the command exit 1.
 Previews (`labels/report/<tile>/<tile>_window<N>.png`): the `report.preview_windows` windows of `report.window_px`
 pixels with the highest class diversity (entropy of the labelled classes x labelled share), each as four panels:
 imagery | labels over imagery | coverage fractions | SCL water share (first window month with a composite).
+
+## Seasonal mode (`--mode seasonal`)
+
+Features of the map for month M: the single features of the anchor composite, 9 point features (B02, B03, B04, B08,
+B11, NDVI, NDWI, MNDWI, NDBI) from each of the composites of M-3, M-6 and M-9 (`lag{k}_*`), mean/std/min/max of NDVI
+and NDBI over the four months (`*_4`), and two NDVI anchor-minus-lag deltas (`ndvi_delta_lag3`, `ndvi_delta_lag6`).
+A missing or invalid lag pixel is NaN; a missing anchor pixel is nodata.
+
+* **Training** uses the same sampled rows as single (`sample` writes `single.parquet` and `seasonal.parquet`). Lags
+  wrap cyclically inside the window (anchor 2026-01 in Dec 2025..Nov 2026 -> 2026-10, 2026-07, 2026-04). Each row and
+  lag is blanked with probability `model.lag_dropout` (default 0.12, seeded; recorded in the run manifest as
+  `lag_dropout`) and the derived columns are recomputed.
+* **Inference** on a real date uses the real lag composites (`2026-02` -> 2025-11, 2025-08, 2025-05). A missing lag
+  falls back to M-k-1, then M-k+1, then NaN. The months used are written to the GeoTIFF tag `lags` and to a sidecar
+  `predictions/<run>/<tile>/<tile>_<YYYYMM>.json`.
+
+Existing sample sets (key changed with the new feature set) are rebuilt by `sample`.

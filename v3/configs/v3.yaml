@@ -106,6 +106,7 @@ model:                        # LightGBM multiclass; the seed is sampling.seed
   n_trials: 0                 # Optuna trials (tile-grouped CV); 0 = off
   cv_folds: 3                 # tile-grouped folds per trial
   prior_correction: false     # at inference reweight toward the training tiles' natural class frequencies
+  lag_dropout: 0.12           # seasonal mode: per row and lag, the chance a lag's features are blanked in training
 evaluation:                   # acceptance gates, checked on every holdout tile
   macro_f1: 0.75
   building_f1: 0.70

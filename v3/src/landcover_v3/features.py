@@ -11,6 +11,8 @@ valid when quality < 2. Output: float32 ``(*sp, F)`` and the ordered names. Grou
 """
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 from scipy import ndimage
 
@@ -82,10 +84,98 @@ def single_features(comp: np.ndarray, month: int) -> tuple[list[str], np.ndarray
     return names, np.stack([feats[n] for n in names], axis=-1).astype(np.float32)
 
 
-MODES = ("single",)
+LAGS = (3, 6, 9)                    # seasonal mode: anchor month M plus the composites of M-3, M-6, M-9
+POINT = BANDS + INDICES             # per-lag point features (no spatial context)
+STAT_SERIES = ("ndvi", "ndbi")
+STATS = ("mean", "std", "min", "max")
+DELTA_LAGS = (3, 6)                 # NDVI anchor-vs-lag deltas
+
+
+def cyclic_lags(months: list[tuple[int, int]], month: tuple[int, int]) -> dict[int, tuple[int, int]]:
+    """Training lags of ``month``: ``k`` positions back in the window, wrapping cyclically inside it."""
+    i = months.index(month)
+    return {k: months[(i - k) % len(months)] for k in LAGS}
+
+
+def real_lag_month(month: tuple[int, int], k: int) -> tuple[int, int]:
+    """The calendar month ``k`` months before ``month`` (real dates, no wrap inside a window)."""
+    y, m = month
+    n = y * 12 + (m - 1) - k
+    return n // 12, n % 12 + 1
+
+
+def lag_point_features(comp: np.ndarray) -> np.ndarray:
+    """``(7, *sp)`` composite -> ``(*sp, 9)`` float32 bands + indices; NaN where the composite is invalid."""
+    if comp.ndim != 3 or comp.shape[0] != 7:
+        raise ValueError(f"expected a (7, h, w) composite, got {comp.shape}")
+    valid = comp[6] < QUALITY_NODATA
+    bands = comp[:5].astype(np.float32)
+    bands[:, ~valid] = np.nan
+    g, r, nir, swir = bands[1], bands[2], bands[3], bands[4]
+    series = [*bands, _norm_diff(nir, r), _norm_diff(g, nir), _norm_diff(g, swir), _norm_diff(swir, nir)]
+    return np.stack(series, axis=-1).astype(np.float32)
+
+
+def _derived_names() -> list[str]:
+    return ([f"{s}_{st}4" for s in STAT_SERIES for st in STATS] + [f"ndvi_delta_lag{k}" for k in DELTA_LAGS])
+
+
+def seasonal_names(single_names: list[str]) -> list[str]:
+    return [*single_names, *(f"lag{k}_{p}" for k in LAGS for p in POINT), *_derived_names()]
+
+
+def _fill_derived(X: np.ndarray, names: list[str]) -> None:
+    """(Re)compute the temporal statistics and NDVI deltas of ``X`` (``(..., F)``, seasonal columns) in place."""
+    col = {n: j for j, n in enumerate(names)}
+    for s in STAT_SERIES:
+        stack = np.stack([X[..., col[s]]] + [X[..., col[f"lag{k}_{s}"]] for k in LAGS])
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            out = {"mean": np.nanmean(stack, 0), "std": np.nanstd(stack, 0),
+                   "min": np.nanmin(stack, 0), "max": np.nanmax(stack, 0)}
+        for st in STATS:
+            X[..., col[f"{s}_{st}4"]] = out[st]
+    for k in DELTA_LAGS:
+        X[..., col[f"ndvi_delta_lag{k}"]] = X[..., col["ndvi"]] - X[..., col[f"lag{k}_ndvi"]]
+
+
+def seasonal_features(single: np.ndarray, lags: dict[int, np.ndarray | None]) -> np.ndarray:
+    """Anchor single features ``(*sp, F)`` + per-lag point features ``(*sp, 9)`` (None = lag composite missing,
+    all NaN) -> ``(*sp, F + 27 + 10)`` float32."""
+    names = seasonal_names(feature_names("single"))
+    if single.shape[-1] != len(feature_names("single")):
+        raise ValueError("anchor features do not match the single feature set")
+    out = np.full((*single.shape[:-1], len(names)), np.nan, np.float32)
+    out[..., :single.shape[-1]] = single
+    j = single.shape[-1]
+    for k in LAGS:
+        if lags.get(k) is not None:
+            out[..., j:j + len(POINT)] = lags[k]
+        j += len(POINT)
+    _fill_derived(out, names)
+    return out
+
+
+def drop_lags(X: np.ndarray, names: list[str], rate: float, rng: np.random.Generator) -> np.ndarray:
+    """Training augmentation: independently per row and lag, blank all of the lag's columns with probability
+    ``rate`` and recompute the derived columns. Returns a copy; deterministic for a seeded ``rng``."""
+    out = X.copy()
+    if rate <= 0:
+        return out
+    col = {n: j for j, n in enumerate(names)}
+    for k in LAGS:
+        drop = rng.random(len(out)) < rate
+        for p in POINT:
+            out[drop, col[f"lag{k}_{p}"]] = np.nan
+    _fill_derived(out, names)
+    return out
+
+
+MODES = ("single", "seasonal")
 
 
 def feature_names(mode: str) -> list[str]:
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}; known: {list(MODES)}")
-    return single_features(np.zeros((7, 1, 1), np.int16), 1)[0]
+    single = single_features(np.zeros((7, 1, 1), np.int16), 1)[0]
+    return single if mode == "single" else seasonal_names(single)

@@ -151,6 +151,11 @@ def prediction_path(run: str, tile: str, year: int, month: int) -> Ref:
     return artifact("predictions", f"{run}/{tile}/{tile}_{year}{month:02d}.tif")
 
 
+def prediction_meta_path(run: str, tile: str, year: int, month: int) -> Ref:
+    """Sidecar of a prediction: the lag months a seasonal map actually used."""
+    return artifact("predictions", f"{run}/{tile}/{tile}_{year}{month:02d}.json")
+
+
 def evaluation_path(run: str, suffix: str = ".json") -> Ref:
     """The holdout evaluation of a run (``.json`` machine-readable, ``.md`` human-readable)."""
     return artifact("runs", f"{run}/evaluation{suffix}")

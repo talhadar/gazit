@@ -10,7 +10,7 @@ import numpy as np
 import pyarrow.parquet as pq
 
 from .config import Config
-from .features import feature_names
+from .features import drop_lags, feature_names
 from .paths import sample_dir
 from .report import CLASS_NAMES
 from .runs import allocate_run, publish_run, staging_dir, utc_stamp
@@ -111,6 +111,9 @@ def sample_tiles(key: str) -> np.ndarray:
 def train_model(cfg: Config, key: str, mode: str = "single") -> Ref:
     """Train on the sample set ``key``; returns the run folder (model + manifest)."""
     X, y, samples = load_samples(key, mode)
+    dropout = cfg.model.lag_dropout if mode == "seasonal" else None
+    if dropout:
+        X = drop_lags(X, feature_names(mode), dropout, np.random.default_rng([cfg.sampling.seed, 1]))
     params = lgb_params(cfg)
     tuning = None
     if cfg.model.n_trials > 0:
@@ -137,7 +140,7 @@ def train_model(cfg: Config, key: str, mode: str = "single") -> Ref:
                                                "class_counts")},
             "labels": {"fingerprint": samples["label_fingerprint"]},
             "params": params, "num_rounds": cfg.model.num_rounds, "seed": cfg.sampling.seed,
-            "tuning": tuning, "prior_correction": prior,
+            "tuning": tuning, "prior_correction": prior, "lag_dropout": dropout,
             "config_hash": cfg.hash(), "train_tiles": samples["tiles"],
             "versions": {"lightgbm": lgb.__version__, "numpy": np.__version__, "python": platform.python_version()},
             "created": datetime.now(timezone.utc).isoformat()}

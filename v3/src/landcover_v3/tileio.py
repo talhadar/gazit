@@ -3,11 +3,14 @@ from __future__ import annotations
 
 from typing import Iterator
 
+from contextlib import ExitStack
+
 import numpy as np
 import rasterio
 from rasterio.windows import Window
 
-from .features import HALO, QUALITY_NODATA, feature_names, single_features
+from .features import (HALO, LAGS, QUALITY_NODATA, feature_names, lag_point_features, seasonal_features,
+                       seasonal_names, single_features)
 
 BLOCK = 512
 
@@ -46,4 +49,32 @@ def features_at(path, rows: np.ndarray, cols: np.ndarray, month: int) -> tuple[l
     if out is None:
         names = feature_names("single")
         out = np.zeros((0, len(names)), np.float32)
+    return names, out
+
+
+def read_lags(lag_dss: dict, row0: int, col0: int, h: int, w: int) -> dict[int, np.ndarray | None]:
+    """Per-lag point features of the block (None where the lag composite is missing)."""
+    out: dict[int, np.ndarray | None] = {}
+    for k in LAGS:
+        ds = lag_dss.get(k)
+        out[k] = None if ds is None else lag_point_features(ds.read(window=Window(col0, row0, w, h)))
+    return out
+
+
+def seasonal_features_at(path, lag_paths: dict, rows: np.ndarray, cols: np.ndarray,
+                         month: int) -> tuple[list[str], np.ndarray]:
+    """Seasonal features (single columns first) at the given pixels. ``lag_paths`` maps each lag to a local
+    composite path or None (missing: its features are NaN)."""
+    names = seasonal_names(feature_names("single"))
+    out = np.full((len(rows), len(names)), np.nan, np.float32)
+    with ExitStack() as stack:
+        ds = stack.enter_context(rasterio.open(path))
+        lag_dss = {k: (None if p is None else stack.enter_context(rasterio.open(p))) for k, p in lag_paths.items()}
+        for r0, c0, h, w in blocks(ds.shape):
+            sel = np.flatnonzero((rows >= r0) & (rows < r0 + h) & (cols >= c0) & (cols < c0 + w))
+            if not len(sel):
+                continue
+            _, f = single_features(read_padded(ds, r0, c0, h, w), month)
+            f = seasonal_features(f[HALO:HALO + h, HALO:HALO + w], read_lags(lag_dss, r0, c0, h, w))
+            out[sel] = f[rows[sel] - r0, cols[sel] - c0]
     return names, out
