@@ -213,3 +213,24 @@ def test_no_refine_or_parent_model_controls_remain():
     text = "".join(f.read_text().lower() for f in (static / "index.html", static / "app.js"))
     assert "refine" not in text and "parent" not in text and "stage" not in text
     assert all(m in text for m in ("single", "seasonal", "yearly")) or "/api/modes" in text
+
+
+def test_seasonal_lag_falls_back_to_the_following_month_when_the_previous_has_no_scenes_either(monkeypatch, calls):
+    monkeypatch.setenv("LANDCOVER_V3_CONFIG", str(CONFIG))
+    no_scenes = {(TILE, 2025, 11), (TILE, 2025, 10)}
+
+    def build(items):
+        calls["build"].append(list(items))
+        for t, y, m in items:
+            if (t, y, m) not in no_scenes:
+                touch(composite_path(t, y, m))
+                touch(composite_water_path(t, y, m))
+
+    c = TestClient(create_app(runner=jobs.JobRunner(
+        build=build, predict=lambda run, t, y, m, mode: write_map(run, y, m), threaded=False)))
+    make_run("a", "seasonal")
+    job = c.post("/api/jobs", json={"tile": TILE, "month": "2026-02", "mode": "seasonal", "run": "a"}).json()
+    done = c.get(f"/api/jobs/{job['id']}").json()
+    assert done["status"] == "done"
+    assert [b[0][1:] for b in calls["build"][1:]] == [(2025, 10), (2025, 12)]
+    assert any("using 2025-12" in line for line in done["log"])
