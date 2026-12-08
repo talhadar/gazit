@@ -117,6 +117,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="folder with v2 class maps named <tile>_<YYYYMM>*class*.tif (searched recursively)")
     sp.add_argument("--tile", dest="tiles", type=_tile, action="append",
                     help="holdout tile to compare (repeatable); default: all holdout tiles")
+
+    sp = sub.add_parser("compare-modes", help="Score the single, seasonal and yearly runs on identical holdout pixels "
+                                              "and flag a mode with no gain over single")
+    sp.add_argument("-c", "--config", type=Path, default=DEFAULT_CONFIG)
+    for m in MODES:
+        sp.add_argument(f"--{m}-run", dest=f"{m}_run", required=(m == "single"), help=f"run id of the trained {m} model")
+    sp.add_argument("--tile", dest="tiles", type=_tile, action="append",
+                    help="holdout tile to compare (repeatable); default: all holdout tiles")
     return p
 
 
@@ -260,6 +268,21 @@ def run_compare_v2(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def run_compare_modes(cfg: Config, args: argparse.Namespace) -> int:
+    from .compare_modes import comparison_path, compare_modes
+
+    runs = {m: getattr(args, f"{m}_run") for m in MODES if getattr(args, f"{m}_run")}
+    rep = compare_modes(cfg, runs, args.tiles)
+    f = lambda v: "-" if v is None else f"{v:.3f}"  # noqa: E731
+    for tile, t in {**rep["tiles"], "all holdout tiles": {"modes": rep["overall"]}}.items():
+        print(f"{tile}: " + ", ".join(f"{m} macro-F1 {f(s['macro_f1'])} agri precision {f(s['classes']['agricultural'].get('precision'))}"
+                                      for m, s in t["modes"].items()))
+    for m, v in rep["verdicts"].items():
+        print(f"{m}: {'NO GAIN' if v['status'] == 'no_gain' else v['status']} vs single")
+    print(f"report: {comparison_path(rep['runs'], '.json')} , {comparison_path(rep['runs'], '.md')}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(args.verbose)
@@ -275,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "predict":
             if args.tile not in cfg.tiles.all or args.month not in cfg.window.months():
                 raise ValueError(f"{args.tile} {args.month} is not a tile-month of the config")
-        elif args.command in ("evaluate", "compare-v2"):
+        elif args.command in ("evaluate", "compare-v2", "compare-modes"):
             bad = [t for t in args.tiles or [] if t not in cfg.tiles.holdout]
             if bad:
                 raise ValueError(f"not holdout tiles of the config: {bad}")
@@ -291,7 +314,8 @@ def main(argv: list[str] | None = None) -> int:
            ("osm", "fetch"): run_osm_fetch, ("labels", "build"): run_labels_build,
            ("labels", "report"): run_labels_report,
            ("sample", None): run_sample, ("train", None): run_train, ("predict", None): run_predict,
-           ("evaluate", None): run_evaluate, ("compare-v2", None): run_compare_v2}[(args.command, getattr(args, "action", None))]
+           ("evaluate", None): run_evaluate, ("compare-v2", None): run_compare_v2,
+           ("compare-modes", None): run_compare_modes}[(args.command, getattr(args, "action", None))]
     try:
         return run(cfg, args)
     except ExtractsNotFetched as e:
