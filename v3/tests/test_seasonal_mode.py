@@ -94,3 +94,27 @@ def test_cli_train_and_predict_seasonal(cfg, tmp_path, capsys):  # noqa: F811
     assert cli.main(["predict", "--mode", "seasonal", "--run", run, "--tile", "36RUV", "--month", "2026-01",
                      "-c", c]) == 0
     assert prediction_path(run, "36RUV", 2026, 1).exists() and prediction_meta_path(run, "36RUV", 2026, 1).exists()
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_backfill_adds_the_other_modes_to_a_single_only_set_without_a_redraw(cfg, workers):  # noqa: F811
+    folder = sample.build_samples(cfg)
+    full = {n: table(folder, f"{n}.parquet") for n in ("seasonal", "yearly")}
+    rows_before = rows(folder)
+    m = (folder / "manifest.json").read_json()
+    for n in ("seasonal", "yearly"):                       # make it look like an old single-only set
+        (folder / f"{n}.parquet").delete()
+    m["features"] = ["single"]
+    (folder / "manifest.json").write_json(m, indent=2)
+    out = sample.backfill_modes(cfg, folder.name, workers=workers)
+    m2 = (out / "manifest.json").read_json()
+    assert set(m2["features"]) == {"single", "seasonal", "yearly"} and m2["backfilled"]["modes"] == ["seasonal", "yearly"]
+    assert rows(out) == rows_before
+    for n in ("seasonal", "yearly"):
+        got = table(out, f"{n}.parquet")
+        assert list(got) == list(full[n])
+        for c in got:
+            assert np.allclose(got[c], full[n][c], equal_nan=True)
+    assert sample.backfill_modes(cfg, folder.name) == out  # nothing missing: a no-op
+    X, y, _ = train.load_samples(folder.name, "yearly")      # the loader accepts the backfilled manifest
+    assert X.shape == (len(y), len(F.feature_names("yearly")))

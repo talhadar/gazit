@@ -5,7 +5,7 @@
     landcover-v3 [--storage PATH] osm fetch [-c CONFIG]
     landcover-v3 [--storage PATH] labels build [-c CONFIG] [--tile T ...] [--force]
     landcover-v3 [--storage PATH] labels report [-c CONFIG] [--tile T ...]
-    landcover-v3 [--storage PATH] sample [-c CONFIG] [--tile T ...] [--force]
+    landcover-v3 [--storage PATH] sample [-c CONFIG] [--tile T ...] [--force | --backfill KEY] [--workers N]
     landcover-v3 [--storage PATH] train --mode single [-c CONFIG] [--samples KEY]
     landcover-v3 [--storage PATH] predict --mode single --run RUN --tile T --month YYYY-MM [-c CONFIG]
     landcover-v3 [--storage PATH] evaluate --mode single --run RUN [--tile T ...] [-c CONFIG]
@@ -88,6 +88,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--tile", dest="tiles", type=_tile, action="append",
                     help="training tile to sample (repeatable); default: all training tiles")
     sp.add_argument("--force", action="store_true", help="redraw even if the sample set exists")
+    sp.add_argument("--workers", type=int, default=1, help="sample this many tiles in parallel (default 1)")
+    sp.add_argument("--backfill", metavar="KEY",
+                    help="add the missing seasonal/yearly features to the existing sample set KEY (keeps its rows)")
 
     sp = sub.add_parser("train", help="Train one LightGBM model on a sample set")
     sp.add_argument("-c", "--config", type=Path, default=DEFAULT_CONFIG)
@@ -204,9 +207,12 @@ def run_labels_report(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def run_sample(cfg: Config, args: argparse.Namespace) -> int:
-    from .sample import build_samples
+    from .sample import backfill_modes, build_samples
 
-    folder = build_samples(cfg, args.tiles, force=args.force)
+    if args.backfill:
+        folder = backfill_modes(cfg, args.backfill, workers=args.workers)
+    else:
+        folder = build_samples(cfg, args.tiles, force=args.force, workers=args.workers)
     m = (folder / "manifest.json").read_json()
     print(f"sample set {m['key']}: {m['n_rows']} rows, {m['class_counts']}, labels {m['label_fingerprint']}")
     return 0

@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
@@ -363,6 +364,8 @@ class Sampling(_Strict):
 class Model(_Strict):
     """LightGBM multiclass. The seed comes from ``Sampling.seed``; training is deterministic."""
     num_rounds: int = 300
+    device: Literal["cpu", "gpu", "cuda"] = "cpu"   # LightGBM device_type; gpu = OpenCL build, cuda = CUDA build
+    gpu_device_id: int | None = None                # gpu/cuda only: which device (None = LightGBM's default)
     params: dict[str, float | int | bool | str] = {
         "learning_rate": 0.1, "num_leaves": 63, "min_data_in_leaf": 50, "feature_fraction": 0.8,
         "bagging_fraction": 0.8, "bagging_freq": 1, "lambda_l2": 1.0}

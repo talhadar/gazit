@@ -13,13 +13,18 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import multiprocessing
+import queue
+import sys
 import zlib
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timezone
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import rasterio
+from tqdm import tqdm
 
 from .config import Config
 from contextlib import ExitStack
@@ -87,8 +92,10 @@ def _tile_months(cfg: Config, tile: str) -> list[tuple[int, int]]:
     return have
 
 
-def sample_tile(cfg: Config, tile: str, key: str) -> Ref:
-    """Write the tile's sample part (rows + single features); a no-op if it exists."""
+def sample_tile(cfg: Config, tile: str, key: str, on_month=None) -> Ref:
+    """Write the tile's sample part (rows + single features); a no-op if it exists.
+
+    ``on_month`` (optional) is called once per month sampled."""
     out = sample_part_path(key, tile)
     if out.exists():
         return out
@@ -125,6 +132,8 @@ def sample_tile(cfg: Config, tile: str, key: str) -> Ref:
                       "month": np.full(len(idx), m, np.int8), "row": rows.astype(np.int32),
                       "col": cols.astype(np.int32), "label": label.ravel()[idx].astype(np.uint8), "feats": feats})
         log.info("%s %d-%02d: %d samples", tile, y, m, len(idx))
+        if on_month:
+            on_month()
     cols_ = {k: np.concatenate([p[k] for p in parts]) for k in ID_COLUMNS}
     feats = np.concatenate([p["feats"] for p in parts])
     table = {k: pa.array(v) for k, v in cols_.items()}
@@ -134,8 +143,36 @@ def sample_tile(cfg: Config, tile: str, key: str) -> Ref:
     return out
 
 
-def build_samples(cfg: Config, tiles: list[str] | None = None, force: bool = False) -> Ref:
-    """Sample the training tiles and merge the parts into the sample set; returns its folder."""
+_PROGRESS_QUEUE = None
+
+
+def _init_worker(q) -> None:
+    global _PROGRESS_QUEUE
+    _PROGRESS_QUEUE = q
+
+
+def _sample_tile_worker(cfg: Config, tile: str, key: str) -> Ref:
+    return sample_tile(cfg, tile, key, lambda: _PROGRESS_QUEUE.put(1))
+
+
+class _Progress:
+    """A tqdm bar on stderr over the tile-months (tqdm falls back to plain lines when not on a terminal)."""
+
+    def __init__(self, total: int, label: str):
+        self.bar = tqdm(total=total, desc=label, unit="month", file=sys.stderr, mininterval=0.5)
+
+    def step(self) -> None:
+        self.bar.update(1)
+
+    def close(self) -> None:
+        self.bar.close()
+
+
+def build_samples(cfg: Config, tiles: list[str] | None = None, force: bool = False, workers: int = 1) -> Ref:
+    """Sample the training tiles and merge the parts into the sample set; returns its folder.
+
+    Tiles are independent (own RNG seed, own part file), so ``workers`` > 1 samples them in parallel processes; the
+    result is identical to a sequential run."""
     tiles = tiles or cfg.tiles.train
     bad = [t for t in tiles if t not in cfg.tiles.train]
     if bad:
@@ -145,12 +182,34 @@ def build_samples(cfg: Config, tiles: list[str] | None = None, force: bool = Fal
     folder = sample_dir(key)
     if (folder / "manifest.json").exists() and not force:
         return folder
-    tile_parts = []
     for t in tiles:
         part = sample_part_path(key, t)
         if force and part.exists():
             part.delete()
-        tile_parts.append(sample_tile(cfg, t, key))
+    todo = [t for t in tiles if not sample_part_path(key, t).exists()]
+    bar = _Progress(sum(len(_tile_months(cfg, t)) for t in todo), "sampling tile-months")
+    if workers > 1 and len(todo) > 1:
+        q = multiprocessing.get_context().Queue()
+        with ProcessPoolExecutor(max_workers=min(workers, len(todo)), initializer=_init_worker, initargs=(q,)) as pool:
+            futures = [pool.submit(_sample_tile_worker, cfg, t, key) for t in todo]
+            while not all(f.done() for f in futures):
+                try:
+                    q.get(timeout=0.5)
+                    bar.step()
+                except queue.Empty:
+                    pass
+            for f in futures:
+                f.result()
+            while True:
+                try:
+                    q.get_nowait()
+                    bar.step()
+                except queue.Empty:
+                    break
+        tile_parts = [sample_part_path(key, t) for t in tiles]
+    else:
+        tile_parts = [sample_tile(cfg, t, key, bar.step) for t in tiles]
+    bar.close()
     tables = []
     for part in tile_parts:
         with part.read() as p:
@@ -176,4 +235,85 @@ def build_samples(cfg: Config, tiles: list[str] | None = None, force: bool = Fal
     for t in tiles:
         sample_part_path(key, t).delete()
     log.info("sample set %s: %d rows", key, table.num_rows)
+    return folder
+
+
+def _backfill_group(cfg: Config, tile: str, y: int, m: int, months: list, rows, cols, modes: list[str]) -> dict:
+    """The seasonal / yearly features of one tile-month's stored pixels, per mode."""
+    lag_months = cyclic_lags(cfg.window.months(), (y, m))
+    year = cyclic_year(cfg.window.months(), (y, m))
+    res = {}
+    with ExitStack() as stack:
+        cp = stack.enter_context(composite_path(tile, y, m).read())
+        if "seasonal" in modes:
+            lag_paths = {k: stack.enter_context(composite_path(tile, *lag_months[k]).read())
+                         if lag_months[k] in months else None for k in LAGS}
+            res["seasonal"] = seasonal_features_at(cp, lag_paths, rows, cols, m)[1]
+        if "yearly" in modes:
+            year_paths = [stack.enter_context(composite_path(tile, *c).read()) if c in months else None for c in year]
+            res["yearly"] = yearly_features_at(cp, year_paths, [c[1] for c in year], rows, cols, m)[1]
+    log.info("%s %d-%02d: %d rows backfilled", tile, y, m, len(rows))
+    return res
+
+
+def backfill_modes(cfg: Config, key: str, workers: int = 1) -> Ref:
+    """Add the seasonal / yearly features a sample set lacks, for the rows it already has (no redraw).
+
+    Older sets only hold the single features. The rows (and so the single-mode training pixels) stay as they are; the
+    other modes' features are computed at the stored tile / month / row / col from the composites. The recomputed
+    single columns must equal the stored ones, otherwise the composites changed since the set was drawn."""
+    folder = sample_dir(key)
+    if not (folder / "manifest.json").exists():
+        raise FileNotFoundError(f"no sample set {key}")
+    manifest = (folder / "manifest.json").read_json()
+    feats = manifest["features"]
+    feats = {"single": feats} if isinstance(feats, list) else dict(feats)
+    modes = [m for m in ("seasonal", "yearly") if feats.get(m) != feature_names(m) or not (folder / f"{m}.parquet").exists()]
+    if not modes:
+        return folder
+    with (folder / ROWS_FILE).read() as p:
+        r = pq.read_table(p).to_pydict()
+    with (folder / "single.parquet").read() as p:
+        single = pq.read_table(p)
+    names = {m: feature_names(m) for m in ("single", *modes)}
+    if single.column_names != names["single"]:
+        raise ValueError(f"sample set {key} has a different single feature set; run `sample --force`")
+    n = len(r["row"])
+    out = {m: np.full((n, len(names[m])), np.nan, np.float32) for m in modes}
+    groups: dict[tuple, list[int]] = {}
+    for i, k in enumerate(zip(r["tile"], r["year"], r["month"])):
+        groups.setdefault(k, []).append(i)
+    tile_months: dict[str, list] = {t: _tile_months(cfg, t) for t in {k[0] for k in groups}}
+    jobs = []
+    for (tile, y, m), idx in groups.items():
+        idx = np.asarray(idx)
+        jobs.append((idx, (cfg, tile, y, m, tile_months[tile], np.asarray(r["row"])[idx], np.asarray(r["col"])[idx], modes)))
+    bar = _Progress(len(jobs), "backfilling tile-months")
+    if workers > 1 and len(jobs) > 1:
+        with ProcessPoolExecutor(max_workers=min(workers, len(jobs))) as pool:
+            futures = {pool.submit(_backfill_group, *args): idx for idx, args in jobs}
+            for f in as_completed(futures):
+                for mode, feats_ in f.result().items():
+                    out[mode][futures[f]] = feats_
+                bar.step()
+    else:
+        for idx, args in jobs:
+            for mode, feats_ in _backfill_group(*args).items():
+                out[mode][idx] = feats_
+            bar.step()
+    bar.close()
+    ns = len(names["single"])
+    stored = np.column_stack([single[c].to_numpy(zero_copy_only=False) for c in names["single"]]).astype(np.float32)
+    for m in modes:
+        if not np.allclose(out[m][:, :ns], stored, equal_nan=True, rtol=1e-4, atol=1e-5):
+            raise ValueError(f"sample set {key}: recomputed single features differ from the stored ones "
+                             "(composites changed since sampling?); run `sample --force`")
+    for m in modes:
+        with (folder / f"{m}.parquet").write() as tmp:
+            pq.write_table(pa.table({c: pa.array(out[m][:, j]) for j, c in enumerate(names[m])}), tmp, compression="zstd")
+        feats[m] = names[m]
+    manifest["features"] = feats
+    manifest["backfilled"] = {"modes": modes, "at": datetime.now(timezone.utc).isoformat()}
+    (folder / "manifest.json").write_json(manifest, indent=2)
+    log.info("sample set %s: backfilled %s for %d rows", key, modes, n)
     return folder

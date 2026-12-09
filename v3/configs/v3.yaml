@@ -100,9 +100,11 @@ sampling:
   seed: 42
   per_class_per_tile: 20000   # per class and training tile, spread evenly over the window's 12 months
 model:                        # LightGBM multiclass; the seed is sampling.seed
-  num_rounds: 300
-  params: {learning_rate: 0.1, num_leaves: 63, min_data_in_leaf: 50, feature_fraction: 0.8,
+  num_rounds: 500
+  params: {learning_rate: 0.01, num_leaves: 63, min_data_in_leaf: 50, feature_fraction: 0.8,
            bagging_fraction: 0.8, bagging_freq: 1, lambda_l2: 1.0}
+  device: cpu                 # cpu | gpu (OpenCL LightGBM build) | cuda (CUDA build); gpu/cuda are not bit-reproducible
+  # gpu_device_id: 0          # gpu/cuda only
   n_trials: 0                 # Optuna trials (tile-grouped CV); 0 = off
   cv_folds: 3                 # tile-grouped folds per trial
   prior_correction: false     # at inference reweight toward the training tiles' natural class frequencies

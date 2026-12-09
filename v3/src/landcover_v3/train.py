@@ -23,8 +23,15 @@ N_CLASSES = len(CLASS_NAMES)
 
 
 def lgb_params(cfg: Config) -> dict:
-    return {**cfg.model.params, "objective": "multiclass", "num_class": N_CLASSES, "seed": cfg.sampling.seed,
-            "deterministic": True, "force_row_wise": True, "num_threads": 1, "verbosity": -1}
+    base = {**cfg.model.params, "objective": "multiclass", "num_class": N_CLASSES, "seed": cfg.sampling.seed,
+            "verbosity": -1}
+    if cfg.model.device == "cpu":         # single thread + row-wise histograms: bit-reproducible
+        return {**base, "deterministic": True, "force_row_wise": True, "num_threads": 1}
+    # GPU histograms are not bit-reproducible, and the CPU-only reproducibility switches don't apply
+    gpu = {"device_type": cfg.model.device}
+    if cfg.model.gpu_device_id is not None:
+        gpu["gpu_device_id"] = cfg.model.gpu_device_id
+    return {**base, **gpu}
 
 
 def tile_folds(tiles: np.ndarray, n_folds: int, seed: int) -> list[tuple[np.ndarray, np.ndarray]]:

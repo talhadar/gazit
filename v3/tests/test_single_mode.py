@@ -230,3 +230,11 @@ def test_tuning_and_prior_correction_are_recorded_and_applied(cfg):
     assert len(m["prior_correction"]["weights"]) == 5
     out = predict.predict_tile_month(run, "36RUV", 2026, 1)
     assert out.exists()
+
+
+def test_parallel_sampling_gives_the_same_set_as_sequential(cfg):
+    write_tile(cfg, "36RVV")
+    two = cfg.model_copy(update={"tiles": cfg.tiles.model_copy(update={"train": ["36RUV", "36RVV"]})})
+    seq = rows(sample.build_samples(two))
+    par = rows(sample.build_samples(two, force=True, workers=2))
+    assert par == seq and set(par["tile"]) == {"36RUV", "36RVV"}
