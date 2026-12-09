@@ -1,0 +1,116 @@
+# v3 config. Imagery window: December 2025 - November 2026 (12 months).
+tiles:
+  train: [36RUV, 36SXA, 36RYV, 36SYC, 37RBM, 37SEA, 38SMB, 38RPV, 39SUB, 38RPN, 40QFM, 38PMB, 36QVL]
+  holdout: [40RCN, 39SWS, 37SDB]
+  gaza: [36RXV]            # visual check only: built, never trained on or scored
+window:
+  start: "2025-12"
+  end: "2026-11"
+compositing:               # same SCL classes and dilation as v1/v2
+  scl_bad: [0, 1, 3, 8, 9, 10]
+  scl_valid: [2, 4, 5, 6, 7, 11]
+  dilate_classes: [3, 8, 9]
+  dilation_px_20m: 2
+osm:                       # Geofabrik extracts pinned to a dated snapshot (no API key needed)
+  date: "2026-12-01"
+  regions: [africa/egypt, africa/sudan, asia/israel-and-palestine, asia/jordan, asia/lebanon, asia/syria,
+            asia/iraq, asia/iran, asia/gcc-states, asia/yemen, europe/turkey]
+labels:
+  building:                # any building=* except these values; coverage >= min_coverage is building
+    exclude_values: ["no", ruins, construction]   # quote "no": bare no is YAML false
+    min_coverage: 0.5
+    supersample: 4
+  other_human_made:        # buffered lines + tagged areas; building wins on overlap
+    min_coverage: 0.5
+    supersample: 4
+    skip_tunnels: true
+    line_widths_m:         # full width (m) of the buffered centre line; unlisted classes (track, path, ...) are not labelled
+      highway=motorway: 25
+      highway=motorway_link: 10
+      highway=trunk: 20
+      highway=trunk_link: 9
+      highway=primary: 14
+      highway=primary_link: 8
+      highway=secondary: 12
+      highway=secondary_link: 7
+      highway=tertiary: 10
+      highway=tertiary_link: 6
+      highway=unclassified: 8
+      highway=residential: 7
+      highway=living_street: 6
+      highway=road: 6
+      highway=service: 5
+      railway=rail: 6
+      railway=light_rail: 6
+      railway=narrow_gauge: 6
+      railway=tram: 6
+      aeroway=runway: 45
+      aeroway=taxiway: 20
+    area_tags:
+      aeroway: [runway, taxiway, apron]
+      amenity: [parking]
+      landuse: [industrial, commercial, retail, construction, quarry, landfill, railway]
+      power: [plant, substation, generator]
+      man_made: [works, wastewater_plant, water_works, storage_tank, silo, gasometer]
+    exclude_tags:          # never other_human_made, even if another tag matches ("*" = any value)
+      landuse: [residential, cemetery, military]
+      aeroway: [aerodrome]
+      amenity: [grave_yard]
+      leisure: [pitch]
+      military: ["*"]
+  agricultural:            # areas tagged with any of these; building and other_human_made win on overlap
+    min_coverage: 0.5
+    supersample: 4
+    tags:                  # orchards are agricultural (owner decision); meadow, grass and farmyard are not
+      landuse: [farmland, orchard, vineyard, greenhouse_horticulture, plant_nursery, allotments]
+  other:                   # positive natural / semi-natural tags only; untagged pixels stay unlabelled
+    min_coverage: 0.5
+    supersample: 4
+    clearance_m: 20        # 'other' within this distance of a building / other_human_made / agricultural area is unlabelled
+    tags:
+      natural: [scrub, heath, grassland, bare_rock, sand, scree, wood]
+      landuse: [meadow, grass, forest]
+      leisure: [nature_reserve]
+      boundary: [protected_area, national_park]
+    exclude_tags:          # cut out of 'other' even inside a reserve ("*" = any value)
+      natural: [wetland, beach, mud]
+      landuse: [salt_pond]
+      wetland: ["*"]
+      salt: ["yes"]
+  water:                   # OSM water/sea x monthly SCL water share; applied per tile-month at label-read time
+    min_coverage: 0.5      # OSM water coverage of a pixel at or above which it counts as OSM water (sea = coastline)
+    supersample: 4
+    min_valid_obs: 3       # fewer valid SCL observations in the month: unlabelled
+    water_min_share: 0.5   # OSM water and SCL share >= this: water
+    dry_max_share: 0.1     # OSM water and SCL share <= this: unlabelled
+    scl_only_min_share: 0.7  # no OSM water and SCL share >= this: unlabelled
+    tags:                  # areas; natural=coastline gives the sea
+      natural: [water, bay]
+      waterway: [riverbank]
+      landuse: [reservoir]
+    exclude_tags:          # never OSM water, even if a tag above matches
+      water: [intermittent, seasonal, wastewater, salt_pool, basin]
+      intermittent: ["yes"]
+      seasonal: ["yes", spring, summer, autumn, winter, wet_season, dry_season]
+  min_class_pixels: 1000   # fewer pixels of a class in a tile: a training tile gives no samples of it; a holdout tile reports it "insufficient"
+report:
+  preview_windows: 3       # most class-diverse windows previewed per tile
+  window_px: 512           # window side in 10 m pixels
+sampling:
+  seed: 42
+  per_class_per_tile: 20000   # per class and training tile, spread evenly over the window's 12 months
+model:                        # LightGBM multiclass; the seed is sampling.seed
+  num_rounds: 500
+  params: {learning_rate: 0.01, num_leaves: 63, min_data_in_leaf: 50, feature_fraction: 0.8,
+           bagging_fraction: 0.8, bagging_freq: 1, lambda_l2: 1.0}
+  device: cpu                 # cpu | gpu (OpenCL LightGBM build) | cuda (CUDA build); gpu/cuda are not bit-reproducible
+  # gpu_device_id: 0          # gpu/cuda only
+  n_trials: 0                 # Optuna trials (tile-grouped CV); 0 = off
+  cv_folds: 3                 # tile-grouped folds per trial
+  prior_correction: false     # at inference reweight toward the training tiles' natural class frequencies
+  lag_dropout: 0.12           # seasonal mode: per row and lag, the chance a lag's features are blanked in training
+  min_valid_months: 6         # yearly mode: pixels with fewer valid months of the 12 are nodata (and not trained on)
+evaluation:                   # acceptance gates, checked on every holdout tile
+  macro_f1: 0.75
+  building_f1: 0.70
+  agri_precision: 0.70

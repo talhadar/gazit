@@ -1,0 +1,25 @@
+# Example storage.yaml with everything on local disk. Copy it, adjust, and select it with
+# `--storage PATH` or LANDCOVER_V3_STORAGE (settable in .env). Without either, v3 uses this layout under v3/data.
+#
+# Roots are resolved relative to THIS file. v3 refuses roots inside gazit's existing `data` folder or landcover_usage.
+backends:
+  disk:
+    type: local
+    root: ../data
+
+# kind -> backend (optionally {backend: ..., path: sub/path}; the default path is the kind name).
+# Every kind must be listed (classmaps may be omitted), and no two kinds may overlap.
+artifacts:
+  scenes: disk
+  composites: disk
+  osm: disk
+  land: disk
+  labels: disk
+  samples: disk
+  runs: disk
+  predictions: disk
+  jobs: disk
+  classmaps: disk
+
+cache_root: ../.cache/landcover_v3   # raw band downloads and remote-artifact cache (always local)
+cache_max_gb: 50

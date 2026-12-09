@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Landcover v3</title>
+<link rel="stylesheet" href="/static/vendor/leaflet.css">
+<style>
+  body { margin: 0; font: 14px system-ui, sans-serif; display: flex; height: 100vh; }
+  #side { width: 300px; padding: 14px; overflow: auto; border-right: 1px solid #ccc; box-sizing: border-box; }
+  #map { flex: 1; }
+  select { width: 100%; margin: 6px 0 12px; }
+  .row { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+  .sw { width: 16px; height: 16px; border-radius: 3px; border: 1px solid #0003; }
+  table { border-collapse: collapse; font-size: 12px; width: 100%; margin: 6px 0; }
+  td, th { padding: 2px 4px; text-align: right; }
+  td:first-child, th:first-child { text-align: left; }
+  .btn { margin-right: 8px; font-size: 12px; }
+  #pixel { margin-top: 12px; color: #444; }
+</style>
+</head>
+<body>
+<aside id="side">
+  <h1 style="font-size:18px;margin:0 0 8px">Landcover <em>v3</em></h1>
+  <h2 style="font-size:14px;margin:0">New map</h2>
+  <label for="mode">Model type</label>
+  <select id="mode"></select>
+  <div id="modeinfo" style="color:#555;font-size:12px"></div>
+  <label for="model">Model</label>
+  <select id="model"></select>
+  <label for="tile">Tile</label>
+  <select id="tile"></select>
+  <label for="month">Month</label>
+  <input id="month" type="month" style="width:100%;margin:6px 0 12px">
+  <div id="plan" style="font-size:12px;color:#333;margin-bottom:8px"></div>
+  <button id="run">Plan and run</button>
+  <hr>
+  <label for="maps">Class map</label>
+  <select id="maps"></select>
+  <div id="empty" hidden>No v3 predictions yet. Run <code>v3/run.sh predict …</code>.</div>
+  <h2 style="font-size:14px">Legend</h2>
+  <div id="legend"></div>
+  <div id="pixel"></div>
+  <hr>
+  <h2 style="font-size:14px">Statistics</h2>
+  <label for="polyfile">Clip to polygon (GeoJSON)</label>
+  <input id="polyfile" type="file" accept=".geojson,.json,application/geo+json" style="width:100%;margin:6px 0">
+  <div id="polyinfo" style="font-size:12px;color:#555"></div>
+  <button id="polyclear" hidden>Clear polygon</button>
+  <table id="stats"></table>
+  <h2 style="font-size:14px">Compare</h2>
+  <label for="cmpa">From</label><select id="cmpa"></select>
+  <label for="cmpb">To</label><select id="cmpb"></select>
+  <button id="cmprun">Compare</button>
+  <div id="cmpwarn" style="font-size:12px;color:#a33"></div>
+  <table id="cmp"></table>
+  <div id="exports" hidden>
+    <a id="xl" class="btn" href="#">Excel</a>
+    <a id="bar" class="btn" href="#">Bar chart</a>
+    <a id="flow" class="btn" href="#">Flow chart</a>
+  </div>
+</aside>
+<div id="map"></div>
+<script src="/static/vendor/leaflet.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

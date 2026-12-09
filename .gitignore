@@ -25,3 +25,13 @@ data/land/
 data/.cache/
 data/v2_samples/
 data/predictions/
+# v3 data and caches
+v3/data/composites
+v3/data/labels
+v3/data/osm
+v3/data/predictions
+v3/data/samples
+v3/data/scenes
+v3/.cache/
+v3/.pytest_cache
+v3/.ven
