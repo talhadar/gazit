@@ -1,23 +1,26 @@
-"""Classify one month of an area: buffered mosaic -> single-image predict -> mask and crop both to the polygon.
+"""Classify one month of an area: buffered mosaics -> prediction -> mask and crop to the polygon.
 
 The model runs on an unmasked mosaic with a 16 px margin so that pixels at the polygon edge are classified from
 real neighbouring imagery. Afterwards the class map and a slim day/quality raster are masked and cropped to the polygon's
 bounding box, so they end up on an identical grid, and the buffered intermediates are deleted.
 
-The single-image predictor lives in ``landcover_v2``; this package never imports it, the default predictor
-runs it as a subprocess (which also keeps Windows support simple).
+The default single-image predictor runs ``landcover_v2`` as a subprocess. The yearly predictor uses
+the shared v1 inference on a calendar-ordered rolling 12-month stack.
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 import rasterio
@@ -30,6 +33,7 @@ from .composite_core import QUALITY_NODATA
 from .mosaic import mosaic_month, polygon_mask, project_geometry, target_grid
 from .paths import composite_path
 from .predict import _write_cog as _write_class_cog
+from .storage import Ref
 
 log = logging.getLogger("landcover.classify_month")
 
@@ -45,6 +49,29 @@ Predictor = Callable[..., Path]
 
 class ClassifyError(RuntimeError):
     """The prediction step failed or produced something unusable."""
+
+
+@contextmanager
+def _yearly_model_dir(run_ref, manifest: dict, out_dir: Path):
+    from .runs import model_dir
+
+    filename = manifest["model_file"]
+    with model_dir(run_ref, filename) as mdir:
+        if manifest["backend"] == "lightgbm":
+            raw = (mdir / filename).read_bytes()
+            if b"\r\n" in raw and raw.startswith((b"tree\n", b"tree\r\n")):
+                normalized = raw.replace(b"\r\n", b"\n")
+                sizes = re.search(rb"(?m)^tree_sizes=([^\r\n]+)", raw)
+                raw_trees = [m.start() for m in re.finditer(rb"(?m)^Tree=\d+", raw)]
+                lf_trees = [m.start() for m in re.finditer(rb"(?m)^Tree=\d+", normalized)]
+                if sizes and len(raw_trees) > 1 and len(lf_trees) > 1:
+                    first_size = int(sizes.group(1).split()[0])
+                    if raw_trees[1] - raw_trees[0] != first_size == lf_trees[1] - lf_trees[0]:
+                        with tempfile.TemporaryDirectory(prefix=".yearly-model-", dir=out_dir) as d:
+                            (Path(d) / filename).write_bytes(normalized)
+                            yield Path(d)
+                        return
+        yield mdir
 
 
 @dataclass
@@ -88,6 +115,55 @@ def v2_predictor(model_run: "str | Path", v2_config: Path, *, refine_run: "str |
         return out
 
     return run
+
+
+def yearly_predictor(model_run: "Ref | str | Path", model_config: Path) -> tuple[Predictor, int]:
+    """Return a compatible v1 predictor and its required mosaic buffer."""
+    from .backends import get_backend
+    from .config import load_config
+    from .features import required_halo
+    from .predict import BLOCK, COLORMAP, check_compatibility, predict_stack, read_stack
+    from .runs import read_manifest, resolve_run
+
+    cfg = load_config(model_config)
+    run_ref = resolve_run(model_run)
+    manifest = read_manifest(run_ref)
+    check_compatibility(manifest, cfg)
+    groups = list(cfg.features.groups)
+    halo = required_halo(groups)
+
+    def run(image: Path, month: int, out_dir: Path, *, images: list[Path]) -> Path:
+        if len(images) != 12:
+            raise ClassifyError(f"yearly prediction needs 12 composites, got {len(images)}")
+        with rasterio.open(image) as anchor:
+            shape = (anchor.height, anchor.width)
+            grid = (anchor.crs, anchor.transform, shape)
+            profile = dict(driver="GTiff", dtype="uint8", height=anchor.height, width=anchor.width,
+                           crs=anchor.crs, transform=anchor.transform, nodata=cfg.classes.nodata,
+                           tiled=True, blockxsize=512, blockysize=512, compress="deflate")
+        for path in images:
+            with rasterio.open(path) as src:
+                if src.count != 7 or (src.crs, src.transform, (src.height, src.width)) != grid:
+                    raise ClassifyError(f"{path.name}: expected 7 bands on the anchor grid")
+        classes = np.full(shape, cfg.classes.nodata, dtype=np.uint8)
+        with _yearly_model_dir(run_ref, manifest, out_dir) as mdir:
+            model = get_backend(manifest["backend"]).load(mdir, manifest["model_file"], n_threads=1)
+            for row in range(0, shape[0], BLOCK):
+                for col in range(0, shape[1], BLOCK):
+                    h, w = min(BLOCK, shape[0] - row), min(BLOCK, shape[1] - col)
+                    stack = read_stack(images, Window(col, row, w, h), halo, shape)
+                    cls, _ = predict_stack(stack, model, groups, halo, cfg.classes.nodata,
+                                           len(cfg.classes.names))
+                    classes[row:row + h, col:col + w] = cls
+        out = out_dir / f"{image.stem}_class.tif"
+        _write_class_cog(out, classes, profile, COLORMAP)
+        out.with_name(out.name.replace("_class.tif", ".json")).write_text(json.dumps({
+            "model_kind": "yearly", "model_run": str(model_run),
+            "classes": cfg.classes.names, "window_months": [p.stem[-6:] for p in images],
+        }, indent=2))
+        return out
+
+    return run, max(PREDICT_BUFFER_PX, halo)
 
 
 def _write_quality(path: Path, day: np.ndarray, quality: np.ndarray, transform, crs) -> None:
@@ -152,7 +228,8 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
                    predictor: Predictor, *, composite_for=composite_path,
                    buffer_px: int = PREDICT_BUFFER_PX, model_run: "str | Path | None" = None,
                    refine_run: "str | Path | None" = None, reuse: bool = True,
-                   publish: bool = True, lag_months: "list[tuple[int, int]] | None" = None) -> ClassifiedMonth:
+                   publish: bool = True, lag_months: "list[tuple[int, int]] | None" = None,
+                   yearly_months: "list[tuple[int, int]] | None" = None) -> ClassifiedMonth:
     """Mosaic (buffered, unmasked), predict, then crop both outputs to the polygon.
 
     Writes ``<name>_YYYYMM_quality.tif``, ``<name>_YYYYMM_class.tif`` and ``<name>_YYYYMM.stats.json`` into ``out_dir``;
@@ -166,6 +243,9 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
     ``lag_months`` ((year, month) in the seasonal run's lag-offset order) makes the month seasonal: each lag is
     mosaicked onto the anchor's buffered grid and handed to the predictor, and the lag months are recorded in the
     stats. The store key is the run id, so a seasonal and a single-image map of one month never collide.
+
+    ``yearly_months`` is the calendar-ordered rolling window from ``predict.window_months``. Every selected
+    tile-month must exist; results use the same run-keyed store as other models.
     """
     out_dir = Path(out_dir)
     stem = f"{name}_{year}{month:02d}"
@@ -181,8 +261,30 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
             log.info("%s: reused class map from %s", stem, entry)
             return ClassifiedMonth(copied[f"{stem}_quality.tif"], copied[f"{stem}_class.tif"], stats_path,
                                    json.loads(stats_path.read_text()), copied.get(f"{stem}_class.json"), reused=True)
-    work = out_dir / "work" / stem
-    work.mkdir(parents=True, exist_ok=True)
+    if yearly_months is not None:
+        from .predict import window_months
+        from .storage import as_ref
+        if yearly_months != window_months(year, month) or lag_months:
+            raise ClassifyError("yearly months must be the 12 calendar-ordered rolling months without lags")
+        missing = [f"{t.name} {y}-{m:02d}" for y, m in yearly_months for t in tiles
+                   if not as_ref(composite_for(t.name, y, m)).exists()]
+        if missing:
+            raise ClassifyError(f"missing composites: {', '.join(missing)}; run composite first")
+    work_root = out_dir / "work"
+    root_existed = work_root.exists()
+    work_root.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f"{stem}-", dir=work_root))
+    try:
+        return _classify_uncached(aoi, tiles, year, month, out_dir, name, predictor, composite_for,
+                                  buffer_px, lag_months, yearly_months, entry, publish, work, stem)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        if not root_existed and work_root.exists() and not any(work_root.iterdir()):
+            work_root.rmdir()
+
+
+def _classify_uncached(aoi, tiles, year, month, out_dir, name, predictor, composite_for, buffer_px,
+                       lag_months, yearly_months, entry, publish, work, stem):
     buffered = mosaic_month(aoi, tiles, year, month, work / f"{stem}.tif", mask=False, buffer_px=buffer_px,
                             composite_for=composite_for)
     lag_images = []
@@ -190,13 +292,27 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
         lag = mosaic_month(aoi, tiles, ly, lm, work / "lags" / f"{name}_{ly}{lm:02d}.tif", mask=False,
                            buffer_px=buffer_px, composite_for=composite_for)
         lag_images.append(lag.image)
-    pred = Path(predictor(buffered.image, month, work, lags=lag_images) if lag_images
-                else predictor(buffered.image, month, work))
+    if yearly_months is not None:
+        images = []
+        for y, m in yearly_months:
+            if (y, m) == (year, month):
+                images.append(buffered.image)
+            else:
+                other = mosaic_month(aoi, tiles, y, m, work / "months" / f"{name}_{y}{m:02d}.tif",
+                                     mask=False, buffer_px=buffer_px, composite_for=composite_for)
+                images.append(other.image)
+        pred = Path(predictor(buffered.image, month, work, images=images))
+    else:
+        pred = Path(predictor(buffered.image, month, work, lags=lag_images) if lag_images
+                    else predictor(buffered.image, month, work))
     if not pred.exists():
         raise ClassifyError(f"predictor returned {pred}, which does not exist")
 
     final_quality, final_class = out_dir / f"{stem}_quality.tif", out_dir / f"{stem}_class.tif"
-    h, w = crop_to_polygon(aoi, buffered.image, pred, final_quality, final_class, buffer_px=buffer_px)
+    staged_quality, staged_class = work / final_quality.name, work / final_class.name
+    h, w = crop_to_polygon(aoi, buffered.image, pred, staged_quality, staged_class, buffer_px=buffer_px)
+    staged_quality.replace(final_quality)
+    staged_class.replace(final_class)
 
     manifest = None
     src_manifest = pred.with_name(pred.name.replace("_class.tif", ".json"))
@@ -206,17 +322,17 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
         manifest = final_class.with_suffix(".json")
         manifest.write_text(json.dumps(meta, indent=2))
 
-    stats = dict(buffered.stats, width=w, height=h, buffer_px=0, masked=True, classified=True)
+    stats: dict[str, Any] = dict(buffered.stats, width=w, height=h, buffer_px=0, masked=True, classified=True)
     if lag_months:
         stats["lag_months"] = [f"{ly}{lm:02d}" for ly, lm in lag_months]
+    if yearly_months is not None:
+        stats["model_kind"] = "yearly"
+        stats["window_months"] = [f"{y}{m:02d}" for y, m in yearly_months]
     stats_path = out_dir / f"{stem}.stats.json"
     stats_path.write_text(json.dumps(stats, indent=1))
     if entry is not None and publish:
         classmap_store.publish(entry, aoi, year, month,
                                [final_quality, final_class, stats_path] + ([manifest] if manifest else []))
         log.info("%s: published to %s", stem, entry)
-    shutil.rmtree(work, ignore_errors=True)
-    if work.parent.exists() and not any(work.parent.iterdir()):
-        work.parent.rmdir()
     log.info("%s: classified, %d x %d px", stem, w, h)
     return ClassifiedMonth(final_quality, final_class, stats_path, stats, manifest)

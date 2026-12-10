@@ -473,7 +473,9 @@
     if (!lags.hidden) {
       const parts = [`${s.lag_to_build} to build`, `${s.lag_cached} cached`];
       if (s.lag_reused) parts.push(`${s.lag_reused} reused`);
-      lags.textContent = `Seasonal model: each month also needs the composites ${plan.lag_offsets.join(", ")} months earlier \u2014 ${s.lag_composites} lag composites (${parts.join(", ")})`;
+      lags.textContent = plan.model_kind === "yearly"
+        ? `Yearly model: each result uses 12 monthly composites ending at that month \u2014 ${s.lag_composites} window composites (${parts.join(", ")})`
+        : `Seasonal model: each month also needs the composites ${plan.lag_offsets.join(", ")} months earlier \u2014 ${s.lag_composites} lag composites (${parts.join(", ")})`;
     }
     $("fact-proj").textContent = `EPSG:${plan.projection.epsg} · ${plan.projection.resolution_m} m`;
     $("fact-tiles").textContent = plan.tiles.selected.map((t) => t.tile).join("  ") || "none";
@@ -545,7 +547,7 @@
   const fmtPct = (v) => (v == null ? "n/a" : `${(v * 100).toFixed(1)}%`);
   let models = [];              // every model the server offers, newest first
   let chosenModel = null;       // the one picked in the selector (the newest until the user picks another)
-  const kindLabel = (m) => (m.kind === "seasonal" ? `seasonal \u00b7 anchor + ${m.lag_offsets.map((k) => `M\u2212${k}`).join(", ")}` : m.kind === "yearly" ? "yearly \u00b7 12-month composite" : "single image");
+  const kindLabel = (m) => (m.kind === "seasonal" ? `seasonal \u00b7 anchor + ${m.lag_offsets.map((k) => `M\u2212${k}`).join(", ")}` : m.kind === "yearly" ? "yearly \u00b7 rolling 12-month window" : "single image");
 
   function renderModelInfo() {
     const m = chosenModel;
@@ -1368,12 +1370,15 @@
       const note = { 0: "", 1: "gap-filled: not a clean scene", 2: "no usable observation" }[r.quality.value];
       const wrap = el("span", "q-wrap"); wrap.append(chip);
       if (note) wrap.append(el("small", "", note));
-      add("Quality", wrap);
-      add("Acquired", r.date || (r.day ? `day ${r.day} of the month` : "—"), "mono");
+      const yearly = vs.data.model_kind === "yearly";
+      add(yearly ? "End-month quality" : "Quality", wrap);
+      add(yearly ? "End-month acquired" : "Acquired", r.date || (r.day ? `day ${r.day} of the month` : "—"), "mono");
     }
     box.append(rows);
     if (r.quality && r.quality.value === 1 && r.class) {
-      box.append(el("p", "probe-warn", "This class was predicted from a fallback pixel; treat it with care."));
+      box.append(el("p", "probe-warn", vs.data.model_kind === "yearly"
+        ? "The end month uses a fallback pixel; the class also uses the preceding 11 months."
+        : "This class was predicted from a fallback pixel; treat it with care."));
     }
     box.append(el("p", "probe-pos mono", `${probe.latlng.lat.toFixed(5)}°N  ${probe.latlng.lng.toFixed(5)}°E` +
       (r.pixel ? `  ·  r${r.pixel[0]} c${r.pixel[1]}` : "")));

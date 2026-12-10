@@ -299,3 +299,160 @@ def test_seasonal_and_single_image_maps_of_one_month_are_stored_and_reused_separ
     assert again.reused and json.loads(again.class_manifest.read_text())["model_kind"] == "seasonal"
     back = classify_month(AOI, tiles, 2022, 1, tmp_path / "j4", "aoi", fake_predictor(calls), model_run="single_run", **kw)
     assert back.reused and back.class_manifest is None and len(calls) == 1
+
+
+def test_yearly_predicts_calendar_order_with_halo_and_metadata(tmp_path, monkeypatch):
+    from landcover import backends, predict
+    from landcover.config import load_config
+    from landcover.features import feature_names, required_halo
+    from tests.conftest import make_run
+    from pathlib import Path
+
+    cfg_path = Path(__file__).resolve().parents[1] / "configs" / "v1.yaml"
+    cfg = load_config(cfg_path)
+    run = make_run("yearly", {"backend": "lightgbm", "model_file": "model.txt",
+                              "features": feature_names(cfg.features.groups),
+                              "classes": cfg.classes.names}, {"model.txt": "unused"})
+    class Model:
+        def predict_proba(self, x):
+            return np.tile([0.0, 0.0, 1.0, 0.0], (len(x), 1))
+    class Backend:
+        def load(self, *args, **kwargs):
+            return Model()
+    monkeypatch.setattr(backends, "get_backend", lambda name: Backend())
+    monkeypatch.setattr(predict, "BLOCK", 32)
+    seen = []
+    original = predict.predict_stack
+    def observe(stack, model, groups, halo, nodata, n_classes):
+        seen.append((stack[:, 0, halo, halo].tolist(), halo))
+        return original(stack, model, groups, halo, nodata, n_classes)
+    monkeypatch.setattr(predict, "predict_stack", observe)
+
+    aoi = box(33.50, 31.50, 33.501, 31.501)
+    tr, h, w = target_grid(project_geometry(aoi, 4326, EPSG), B)
+    comps = {}
+    months = predict.window_months(2024, 3)
+    for y, m in months:
+        arr = np.full((7, h, w), (y - 2020) * 1000 + m * 10, np.int16)
+        arr[5] = 7
+        arr[6] = 0
+        path = tmp_path / f"{y}{m:02d}.tif"
+        _write_cog(path, arr, tr, CRS.from_epsg(EPSG))
+        comps[y, m] = path
+    work = tmp_path / "job" / "work" / "aoi_202403"
+    work.mkdir(parents=True)
+    (work / "keep.txt").write_text("keep")
+    class_tmp = tmp_path / "job" / "aoi_202403_class.tmp.tif"
+    quality_tmp = tmp_path / "job" / "aoi_202403_quality.tif.tmp"
+    class_tmp.write_text("class temporary")
+    quality_tmp.write_text("quality temporary")
+    predictor, buffer_px = cm.yearly_predictor(run, cfg_path)
+    assert buffer_px == max(B, required_halo(cfg.features.groups))
+    res = classify_month(aoi, TILES, 2024, 3, tmp_path / "job", "aoi", predictor,
+                         composite_for=lambda t, y, m: comps[y, m], yearly_months=months,
+                         buffer_px=buffer_px, model_run=run)
+    assert seen and seen[0] == ([(y - 2020) * 1000 + m * 10 for y, m in months],
+                                 required_halo(cfg.features.groups))
+    with rasterio.open(res.class_map) as ds, rasterio.open(res.quality) as quality:
+        inside = polygon_mask(project_geometry(aoi, 4326, EPSG), ds.transform, ds.height, ds.width)
+        assert (ds.read(1)[inside] == 2).all() and (ds.read(1)[~inside] == 255).all()
+        assert ds.transform == quality.transform and ds.crs == quality.crs
+    assert res.stats["window_months"] == [f"{y}{m:02d}" for y, m in months]
+    meta = json.loads(res.class_manifest.read_text())
+    assert meta["model_kind"] == "yearly" and meta["window_months"] == res.stats["window_months"]
+    assert meta["class_map"] == res.class_map.name and meta["quality"] == res.quality.name
+    assert (work / "keep.txt").read_text() == "keep"
+    assert class_tmp.read_text() == "class temporary" and quality_tmp.read_text() == "quality temporary"
+    entry = store.entry_ref(aoi, run, None, cm.CLASSMAP_VERSION)
+    assert store.is_complete(entry, 2024, 3)
+    assert not store.is_complete(entry / "yearly", 2024, 3)
+    reused = classify_month(aoi, TILES, 2024, 3, tmp_path / "another", "renamed", predictor,
+                            composite_for=_no_composites, yearly_months=months,
+                            buffer_px=buffer_px, model_run=run, publish=False)
+    assert reused.reused
+    copied_meta = json.loads(reused.class_manifest.read_text())
+    assert copied_meta["class_map"] == reused.class_map.name and copied_meta["window_months"] == meta["window_months"]
+
+    manifest = (run / "manifest.json").read_json()
+    manifest["features"] = manifest["features"][::-1]
+    (run / "manifest.json").write_json(manifest)
+    with pytest.raises(ValueError, match="features do not match"):
+        cm.yearly_predictor(run, cfg_path)
+
+
+@pytest.mark.parametrize("difference", ["transform", "crs", "shape", "bands"])
+def test_yearly_predictor_rejects_misaligned_inputs(tmp_path, difference):
+    from pathlib import Path
+    from landcover.config import load_config
+    from landcover.features import feature_names
+    from tests.conftest import make_run
+
+    cfg_path = Path(__file__).resolve().parents[1] / "configs" / "v1.yaml"
+    cfg = load_config(cfg_path)
+    run = make_run("aligned", {"backend": "lightgbm", "model_file": "model.txt",
+                                "features": feature_names(cfg.features.groups),
+                                "classes": cfg.classes.names}, {"model.txt": "unused"})
+    def write(path, **changes):
+        profile = dict(driver="GTiff", dtype="int16", count=7, height=8, width=8,
+                       crs="EPSG:32636", transform=Affine(10, 0, 500000, 0, -10, 3500000))
+        profile.update(changes)
+        with rasterio.open(path, "w", **profile) as dst:
+            dst.write(np.zeros((profile["count"], profile["height"], profile["width"]), np.int16))
+    anchor, other = tmp_path / "anchor.tif", tmp_path / "other.tif"
+    write(anchor)
+    changed = {"transform": {"transform": Affine(10, 0, 500010, 0, -10, 3500000)},
+               "crs": {"crs": "EPSG:32635"}, "shape": {"width": 9}, "bands": {"count": 6}}
+    write(other, **changed[difference])
+    predictor, _ = cm.yearly_predictor(run, cfg_path)
+    with pytest.raises(ClassifyError, match="other.tif: expected 7 bands on the anchor grid"):
+        predictor(anchor, 3, tmp_path, images=[anchor] * 11 + [other])
+
+
+@pytest.mark.parametrize("line_endings", ["lf", "converted-crlf", "native-crlf"])
+def test_yearly_lightgbm_model_line_endings(tmp_path, line_endings):
+    from tests.conftest import make_run
+    tree = b"Tree=0\nx\n"
+    size = len(tree.replace(b"\n", b"\r\n")) if line_endings == "native-crlf" else len(tree)
+    original = b"tree\n" + f"tree_sizes={size} 9\n".encode() + tree + b"Tree=1\ny\n"
+    if line_endings != "lf":
+        original = original.replace(b"\n", b"\r\n")
+    run = make_run("line-endings", {}, {"model.txt": original})
+    manifest = {"backend": "lightgbm", "model_file": "model.txt"}
+    with cm._yearly_model_dir(run, manifest, tmp_path) as mdir:
+        loaded = (mdir / "model.txt").read_bytes()
+        assert loaded == (original.replace(b"\r\n", b"\n") if line_endings == "converted-crlf" else original)
+    with (run / "model.txt").read() as path:
+        assert path.read_bytes() == original
+    assert not list(tmp_path.glob(".yearly-model-*"))
+
+
+def test_yearly_predictor_loads_provided_v1_model(tmp_path):
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    run = root / "data" / "runs" / "20261109T131912_f5160aa0"
+    if not (run / "model.txt").exists():
+        pytest.skip("provided v1 model is not available")
+    image = tmp_path / "area_202403.tif"
+    data = np.full((7, 16, 16), 1000, np.int16)
+    data[5], data[6] = 7, 0
+    data[6, 0, 0] = 2
+    _write_cog(image, data, Affine(10, 0, 500000, 0, -10, 3500000), CRS.from_epsg(EPSG))
+    predictor, _ = cm.yearly_predictor(run, root / "configs" / "v1.yaml")
+    result = predictor(image, 3, tmp_path, images=[image] * 12)
+    with rasterio.open(result) as ds:
+        classes = ds.read(1)
+        assert classes[0, 0] == 255
+        assert set(np.unique(classes[1:, 1:])) <= {0, 1, 2, 3}
+
+
+def test_yearly_missing_tile_month_is_explicit_and_preserves_work(tmp_path):
+    from landcover.predict import window_months
+    comp = write_tile(tmp_path)
+    existing = tmp_path / "job" / "work" / "aoi_202403" / "keep.txt"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("keep")
+    with pytest.raises(ClassifyError, match="A 2023-12"):
+        classify_month(AOI, TILES, YEAR, MONTH, tmp_path / "job", "aoi", fake_predictor([]),
+                       composite_for=lambda t, y, m: tmp_path / "missing.tif" if (y, m) == (2023, 12) else comp,
+                       yearly_months=window_months(YEAR, MONTH))
+    assert existing.read_text() == "keep"

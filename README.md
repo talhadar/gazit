@@ -60,6 +60,8 @@ uv sync
 uv run pytest -q          # בדיקת שפיות
 ```
 
+להרצת ממשק המשתמש בתוך Docker, ראו [docs/run-ui-docker.md](docs/run-ui-docker.md).
+
 **מפתחות S3 של CDSE** (נדרשים רק לשלב `composite`). יוצרים מפתחות בחשבון Copernicus Data Space ואז:
 
 ```bash

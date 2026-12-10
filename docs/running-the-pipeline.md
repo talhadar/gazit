@@ -259,6 +259,27 @@ same colour map and legend as single-image ones. For a seasonal model:
 
 Single-image jobs are unchanged. Set `LANDCOVER_SEASONAL_CONFIG` to override `v2/configs/seasonal.yaml`.
 
+## Yearly v1 model in the UI
+
+Select a yearly model in **Model & access**, draw or upload an area, and choose a period and cadence. Each selected
+month is the end of a rolling 12-month window: for March 2022 the inputs are April 2021 through March 2022. This
+produces a separate 12-month classification for each selected end month; it is not a classification of that month
+alone. Months are supplied to the v1 feature calculation in calendar-month order, as in the tile predictor.
+The UI schedule starts in January 2020; its **Yearly** cadence selects January end months, so a January 2022
+result covers February 2021 through January 2022, not the 2022 calendar year.
+
+The plan lists all required tile-month composites, including overlapping windows only once. The existing CDSE
+credentials and local or configured artifact storage are used. A yearly job needs all twelve composites for every
+selected tile; if imagery is unavailable for any one of them the result fails with the missing month and tile rather
+than substituting a different month. Plan for substantial download time, disk space and memory.
+
+Completed maps are clipped to the polygon and can be viewed alongside the other UI results. Their quality and
+acquisition-date layers describe the **end month only**, not the entire 12-month window. The job reuses cached
+composites and finished maps; cleanup keeps composites needed by later results, and retains pre-existing
+window-only composites. Enable keeping composites when they are needed after the job. The model's matching v1
+config is selected with `LANDCOVER_CONFIG` (default `configs/v1.yaml`); the model must match its configured features
+and class codes. Stage-2 refinement is not applied to v1.
+
 ## Area-of-interest plan (`mosaic --plan`)
 
 ```bash

@@ -238,9 +238,14 @@ def create_app(services: Services | None = None) -> FastAPI:
             check_every_months(every)
         except AoiError as e:
             raise HTTPException(422, str(e))
-        p = build_plan(aoi, end, every, start=start, name=body.get("name") or None,
-                       lag_offsets=(found or {}).get("lag_offsets") or None)
-        return _mark_reused(p, aoi, found)
+        yearly = (found or {}).get("kind") == "yearly"
+        offsets = list(range(1, 12)) if yearly else (found or {}).get("lag_offsets") or None
+        p = build_plan(aoi, end, every, start=start, name=body.get("name") or None, lag_offsets=offsets)
+        p = _mark_reused(p, aoi, found)
+        if yearly:
+            p["model_kind"] = "yearly"
+            p["summary_text"] = p["summary_text"].replace("lag composites", "additional window composites")
+        return p
 
     def _mark_reused(p: dict, aoi, found: dict | None) -> dict:
         """Mark the past months the class map store already holds for this polygon and the latest model.
@@ -253,7 +258,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         summary["months"], summary["reused_months"] = len(past), 0
         entry = None
         if found:
-            refine = (found["refinement"] or {}).get("run")
+            refine = None if found.get("kind") == "yearly" else (found["refinement"] or {}).get("run")
             try:
                 entry = classmap_store.entry_ref(aoi.geometry, found["run"], refine, CLASSMAP_VERSION)
             except Exception as e:      # reuse is an optimisation: a broken store never blocks planning
@@ -445,15 +450,15 @@ def create_app(services: Services | None = None) -> FastAPI:
         found = _chosen_model(body)
         if not found:
             raise HTTPException(422, "No trained model found")
-        if found.get("kind") == "yearly":
-            raise HTTPException(422, "The yearly (v1) model is listed but jobs cannot run it yet: it needs a 12-month composite, jobs classify one month at a time")
         refinement = found["refinement"]
-        refine = bool(refinement)
+        refine = bool(refinement) and found.get("kind") != "yearly"
         model = {"id": found["id"], "run": found["run"], "config": str(model_config()),
                  "classes": found["classes"]}
-        if found.get("lag_offsets"):
+        if found.get("kind") == "yearly":
+            model.update(kind="yearly", config=str(pipeline_config()))
+        elif found.get("lag_offsets"):
             model.update(kind="seasonal", lag_offsets=found["lag_offsets"], config=str(seasonal_config()))
-        if refinement:
+        if refine:
             model.update(refine_run=refinement["run"], refine_id=refinement["id"],
                          builtup_config=str(builtup_config()))
         aoi = parse_aoi(body["aoi"])
@@ -585,7 +590,7 @@ def create_app(services: Services | None = None) -> FastAPI:
                            "bounds": bounds, "v": _version(files["class"])})
         model = job.get("model") or {}
         codes = render.refinement_codes(model) if (job.get("options") or {}).get("refine") else {}
-        return {"id": job_id, "name": job["name"], "model": model.get("id"),
+        return {"id": job_id, "name": job["name"], "model": model.get("id"), "model_kind": model.get("kind"),
                 "refined": bool(codes), "months": months,
                 "pair": pairing.pick_pair([(m["year"], m["month"]) for m in months]),
                 "legend": render.legend(model, first_class, codes)}

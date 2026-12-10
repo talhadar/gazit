@@ -115,9 +115,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="first build the tile composites that are not cached yet")
     sp.add_argument("--profile", help="CDSE credentials profile for --download (else env vars)")
     sp.add_argument("--classify", action="store_true",
-                    help="also classify each month with the single-image model (needs --model-run and --model-config)")
-    sp.add_argument("--model-run", metavar="RUN", help="trained v2 single-image run, id or URI (with --classify)")
-    sp.add_argument("--model-config", type=Path, help="v2 config the run was trained with (with --classify)")
+                    help="also classify each month (needs --model-run and --model-config)")
+    sp.add_argument("--model-kind", choices=["single", "yearly"], default="single",
+                    help="single-image v2 (default) or rolling 12-month v1 model")
+    sp.add_argument("--model-run", metavar="RUN", help="trained run, id or URI (with --classify)")
+    sp.add_argument("--model-config", type=Path, help="config the run was trained with (with --classify)")
     sp.add_argument("--refine-run", metavar="RUN",
                     help="stage-2 run (id or URI): also split human_made into building / other_human_made (experimental)")
     sp.add_argument("--builtup-config", type=Path, help="stage-2 config used with --refine-run")
@@ -182,6 +184,11 @@ def _mosaic_months(args: argparse.Namespace, cfg: Config | None, aoi, plan: dict
                    remote_out: Ref | None) -> int:
     from .aoi import select_tiles, target_epsg
     from .mosaic import MosaicError, download_missing, mosaic_month, mosaic_name
+    if args.model_kind == "yearly" and (not args.classify or args.lag_months or args.refine_run
+                                         or args.builtup_config or args.download):
+        print("error: --model-kind yearly requires --classify and cannot be combined with "
+              "--lag-months, --refine-run, --builtup-config or --download", file=sys.stderr)
+        return 2
     if remote_out is not None:
         _publish_staged(out_dir, remote_out, ("aoi.geojson",))
     if args.download:
@@ -190,6 +197,7 @@ def _mosaic_months(args: argparse.Namespace, cfg: Config | None, aoi, plan: dict
     wanted = {t["tile"] for t in plan["tiles"]["selected"]}
     tiles = [t for t in select_tiles(aoi.geometry, target=target_epsg(aoi.geometry)).selected if t.name in wanted]
     predictor = None
+    buffer_px = None
     if (args.no_reuse or args.no_publish) and not args.classify:
         print("error: --no-reuse and --no-publish only apply with --classify", file=sys.stderr)
         return 2
@@ -197,9 +205,17 @@ def _mosaic_months(args: argparse.Namespace, cfg: Config | None, aoi, plan: dict
         if not (args.model_run and args.model_config):
             print("error: --classify needs --model-run and --model-config", file=sys.stderr)
             return 2
-        from .classify_month import v2_predictor
-        predictor = v2_predictor(args.model_run, args.model_config, refine_run=args.refine_run,
-                                 builtup_config=args.builtup_config)
+        from .classify_month import PREDICT_BUFFER_PX, v2_predictor, yearly_predictor
+        try:
+            if args.model_kind == "yearly":
+                predictor, buffer_px = yearly_predictor(args.model_run, args.model_config)
+            else:
+                predictor = v2_predictor(args.model_run, args.model_config, refine_run=args.refine_run,
+                                         builtup_config=args.builtup_config)
+                buffer_px = PREDICT_BUFFER_PX
+        except (OSError, ValueError, RuntimeError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
     lags = None
     if args.lag_months:
         if not args.classify:
@@ -220,9 +236,15 @@ def _mosaic_months(args: argparse.Namespace, cfg: Config | None, aoi, plan: dict
         try:
             if predictor:
                 from .classify_month import classify_month
+                assert buffer_px is not None
+                yearly_months = None
+                if args.model_kind == "yearly":
+                    from .predict import window_months
+                    yearly_months = window_months(m["year"], m["month"])
                 res = classify_month(aoi.geometry, tiles, m["year"], m["month"], out_dir, name, predictor,
                                      model_run=args.model_run, refine_run=args.refine_run,
-                                     reuse=not args.no_reuse, publish=not args.no_publish, lag_months=lags)
+                                     reuse=not args.no_reuse, publish=not args.no_publish, lag_months=lags,
+                                     yearly_months=yearly_months, buffer_px=buffer_px)
                 print(res.quality)
                 print(res.class_map)
                 continue

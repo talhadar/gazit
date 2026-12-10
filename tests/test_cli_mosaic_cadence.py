@@ -130,6 +130,7 @@ def test_lag_months_reach_classify_month_and_need_classify_and_one_month(tmp_pat
     assert seen[-1]["lag_months"] == [(2021, 10), (2021, 7), (2021, 4)]
     run_mosaic(build_parser().parse_args(base + ["--classify", "--model-run", "r", "--model-config", "v2.yaml"]), None)
     assert seen[-1]["lag_months"] is None                                  # single-image jobs: nothing changes
+    assert seen[-1]["yearly_months"] is None and seen[-1]["buffer_px"] == cm.PREDICT_BUFFER_PX
     assert run_mosaic(build_parser().parse_args(base + ["--lag-months", "202110"]), None) == 2
     assert "--classify" in capsys.readouterr().err
     two = ["mosaic", "-c", "u.yaml", "--area", str(area), "--from", "2022-01", "--to", "2022-02",
@@ -139,3 +140,82 @@ def test_lag_months_reach_classify_month_and_need_classify_and_one_month(tmp_pat
     bad = [a if a != "202110" else "2021-10" for a in seasonal]
     assert run_mosaic(build_parser().parse_args(base + bad), None) == 2
     assert "YYYYMM" in capsys.readouterr().err
+
+
+def test_yearly_cli_passes_each_rolling_window(tmp_path, monkeypatch):
+    from landcover import classify_month as cm
+    from landcover.predict import window_months
+    seen = []
+    def fake(*args, **kwargs):
+        seen.append((args[2], args[3], kwargs))
+        return cm.ClassifiedMonth(tmp_path / "q", tmp_path / "c", tmp_path / "s", {})
+    def predictor(*args):
+        def run(*args, **kwargs):
+            pass
+        return run, 20
+    monkeypatch.setattr(cm, "classify_month", fake)
+    monkeypatch.setattr(cm, "yearly_predictor", predictor)
+    area = tmp_path / "a.geojson"
+    area.write_text(json.dumps(AREA), encoding="utf-8")
+    args = build_parser().parse_args(["mosaic", "-c", "u.yaml", "--area", str(area), "--from", "2024-01",
+                                      "--to", "2024-02", "--out-dir", str(tmp_path / "out"), "--classify",
+                                      "--model-kind", "yearly", "--model-run", "r", "--model-config", "v1.yaml",
+                                      "--no-publish"])
+    assert run_mosaic(args, None) == 0
+    assert [(y, m) for y, m, _ in seen] == [(2024, 1), (2024, 2)]
+    for y, m, kw in seen:
+        assert kw["yearly_months"] == window_months(y, m)
+        assert kw["buffer_px"] == 20 and kw["publish"] is False
+
+
+def test_yearly_cli_end_to_end_and_missing_input(tmp_path, monkeypatch, capsys):
+    import numpy as np
+    import rasterio
+    from pathlib import Path
+    from rasterio.crs import CRS
+    from shapely.geometry import shape
+    from landcover import backends
+    from landcover.cli import main
+    from landcover.composite_io import _write_cog
+    from landcover.config import load_config
+    from landcover.features import feature_names
+    from landcover.mosaic import project_geometry, target_grid
+    from landcover.paths import composite_path
+    from landcover.predict import window_months
+    from tests.conftest import make_run, writing
+
+    class Model:
+        def predict_proba(self, x):
+            return np.tile([0.0, 1.0, 0.0, 0.0], (len(x), 1))
+    class Backend:
+        def load(self, *args, **kwargs):
+            return Model()
+    monkeypatch.setattr(backends, "get_backend", lambda name: Backend())
+    cfg_path = Path(__file__).resolve().parents[1] / "configs" / "v1.yaml"
+    cfg = load_config(cfg_path)
+    make_run("cli-yearly", {"backend": "lightgbm", "model_file": "model.txt",
+                            "features": feature_names(cfg.features.groups),
+                            "classes": cfg.classes.names}, {"model.txt": "unused"})
+    area = {"type": "Polygon", "coordinates": [[[33.5, 31.5], [33.501, 31.5], [33.501, 31.501],
+                                                    [33.5, 31.501], [33.5, 31.5]]]}
+    area_file = tmp_path / "area.geojson"
+    area_file.write_text(json.dumps(area), encoding="utf-8")
+    tr, h, w = target_grid(project_geometry(shape(area), 4326, 32636), 16)
+    data = np.full((7, h, w), 1000, np.int16)
+    data[5], data[6] = 7, 0
+    for y, m in window_months(2024, 1):
+        with writing(composite_path("T1", y, m)) as path:
+            _write_cog(path, data, tr, CRS.from_epsg(32636))
+    out = tmp_path / "out"
+    argv = ["mosaic", "--config", str(cfg_path), "--area", str(area_file), "--name", "test",
+            "--from", "2024-01", "--to", "2024-01", "--out-dir", str(out), "--classify",
+            "--model-kind", "yearly", "--model-run", "cli-yearly", "--model-config", str(cfg_path),
+            "--no-publish"]
+    assert main(argv) == 0
+    with rasterio.open(out / "test_202401_class.tif") as ds:
+        assert 1 in ds.read(1) and set(np.unique(ds.read(1))) <= {1, 255}
+    assert json.loads((out / "test_202401.stats.json").read_text())["window_months"] == [
+        f"{y}{m:02d}" for y, m in window_months(2024, 1)]
+    composite_path("T1", 2023, 12).delete()
+    assert main(argv) == 1
+    assert "T1 2023-12" in capsys.readouterr().err

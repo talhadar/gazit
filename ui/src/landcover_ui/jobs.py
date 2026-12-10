@@ -48,6 +48,7 @@ from typing import Callable
 from landcover import classify_month, classmap_store     # imported here, never first inside a worker thread:
 from landcover.aoi import load_aoi                       # a late import there breaks later fork() calls on macOS
 from landcover.lags import lag_candidates
+from landcover.predict import window_months
 from landcover.storage import STORAGE_ENV, Ref
 
 log = logging.getLogger("landcover_ui.jobs")
@@ -445,6 +446,7 @@ class JobRunner:
         self._unfinished: set[tuple[int, int]] = set()   # months of the running job that have no outcome yet
         self._freed: set[tuple[int, int]] = set()        # composite months already cleaned up in this run
         self._built: set[tuple[int, int]] = set()        # lag composite months this run built (its own to clean up)
+        self._built_tiles: set[tuple[str, int, int]] = set()
 
     def _save(self, job: dict) -> None:
         with self._lock:
@@ -501,6 +503,8 @@ class JobRunner:
         model = job.get("model")
         if model:
             argv += ["--classify", "--model-run", model["run"], "--model-config", model["config"]]
+            if model.get("kind") == "yearly":
+                argv += ["--model-kind", "yearly"]
             if job["options"].get("refine") and model.get("refine_run"):
                 argv += ["--refine-run", model["refine_run"]]
                 if model.get("builtup_config"):
@@ -519,6 +523,16 @@ class JobRunner:
         there before the job and are not part of it are never deleted.
         """
         key = (m["year"], m["month"])
+        if (job.get("model") or {}).get("kind") == "yearly":
+            planned = {(x["year"], x["month"]) for x in job["months"]}
+            with self._lock:
+                mine = set(window_months(*key)) & (self._built | planned)
+                needed = set()
+                for u in job["months"]:
+                    uk = (u["year"], u["month"])
+                    if uk in self._unfinished and uk != key:
+                        needed.update(window_months(*uk))
+                return sorted(mine - needed - self._freed)
         offsets = self.lag_offsets(job)
         if not offsets:
             return [key]
@@ -542,8 +556,14 @@ class JobRunner:
         """Free the composites once the month's class map exists: delete local ones, evict cache copies of S3 ones."""
         for year, month in self._cleanup_targets(job, m):
             tag = f"{year}-{month:02d}"
+            tiles = job["tiles"]
+            if (job.get("model") or {}).get("kind") == "yearly":
+                planned = {(x["year"], x["month"]) for x in job["months"]}
+                if (year, month) not in planned:
+                    with self._lock:
+                        tiles = [t for t in tiles if (t, year, month) in self._built_tiles]
             try:
-                gone = self._composite_delete(job["tiles"], year, month)
+                gone = self._composite_delete(tiles, year, month)
             except OSError as e:
                 self.store.append_log(job["id"], f"could not delete composites {tag}: {e}")
                 continue
@@ -650,7 +670,26 @@ class JobRunner:
                 return False
             with self._lock:
                 m["tiles"][tile] = "built" if self._composite_exists(tile, year, month) else "no_scenes"
-        if all(s == "no_scenes" for s in m["tiles"].values()):
+        if (job.get("model") or {}).get("kind") == "yearly":
+            missing = [tile for tile, status in m["tiles"].items() if status == "no_scenes"]
+            if missing:
+                self._set(job, m, "failed", f"yearly window: no scenes for {tag}, tile(s) {', '.join(missing)}",
+                          save=False)
+                return False
+            for ly, lm in window_months(year, month):
+                if (ly, lm) == (year, month):
+                    continue
+                outcome, detail = self._ensure_composites(job, m, ly, lm, "yearly window")
+                if outcome == "cancelled":
+                    return False
+                if outcome == "failed":
+                    self._set(job, m, "failed", detail, save=False)
+                    return False
+                if outcome == "no_scenes":
+                    self._set(job, m, "failed", f"yearly window: no scenes for {ly}-{lm:02d}, tile {detail}",
+                              save=False)
+                    return False
+        elif all(s == "no_scenes" for s in m["tiles"].values()):
             self._set(job, m, "skipped", "no scenes available for any tile", save=False)
             return False
         if self.lag_offsets(job) and not self._fetch_lags(job, m):
@@ -678,6 +717,7 @@ class JobRunner:
                 return "no_scenes", tile
             with self._lock:
                 self._built.add((year, month))
+                self._built_tiles.add((tile, year, month))
         return "ok", ""
 
     def _fetch_lags(self, job: dict, m: dict) -> bool:
@@ -854,7 +894,7 @@ class JobRunner:
 
     def _run(self, job_id: str, job: dict) -> dict:
         with self._lock:
-            self._freed, self._built = set(), set()
+            self._freed, self._built, self._built_tiles = set(), set(), set()
             self._unfinished = {(m["year"], m["month"]) for m in job["months"]
                                 if m["status"] not in FINAL_MONTH and not (m["status"] == "skipped" and m.get("future"))}
         handoff: queue.Queue = queue.Queue()

@@ -1,0 +1,13 @@
+services:
+  ui:
+    build: .
+    env_file:
+      - .env
+    environment:
+      LANDCOVER_STORAGE: /app/storage.local.yaml
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ./data:/app/data
+      - ./.cache/landcover:/app/.cache/landcover
+      - ./storage.local.yaml:/app/storage.local.yaml:ro
