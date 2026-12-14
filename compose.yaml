@@ -4,10 +4,10 @@ services:
     env_file:
       - .env
     environment:
-      LANDCOVER_STORAGE: /app/storage.local.yaml
+      LANDCOVER_STORAGE: /app/storage.s3.yaml
     ports:
       - "127.0.0.1:8765:8765"
     volumes:
       - ./data:/app/data
       - ./.cache/landcover:/app/.cache/landcover
-      - ./storage.local.yaml:/app/storage.local.yaml:ro
+      - ./storage.s3.yaml:/app/storage.s3.yaml:ro

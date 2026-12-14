@@ -1,0 +1,25 @@
+backends:
+  cloud:
+    type: s3
+    bucket: orbit-stone-dev-s3-105673693783-il-central-1-an
+    region: il-central-1
+    prefix: landcover
+  disk:
+    type: local
+    root: ./data
+
+artifacts:
+  scenes: disk
+  composites: cloud
+  labels: disk
+  samples: disk
+  v2_samples: disk
+  runs: disk
+  predictions: disk
+  jobs: disk
+  overture: disk
+  land: disk
+  classmaps: disk
+
+cache_root: ./.cache/landcover
+cache_max_gb: 20
