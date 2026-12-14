@@ -842,8 +842,8 @@
   }
 
   // ------------------------------------------------------------------ result viewer
-  // The server renders each month's class map to a Web-Mercator PNG; here it is only placed
-  // (an image overlay with the server's bounds) and faded. Images are never shown.
+  // The browser places both server-rendered overlays on the same bounds.
+  map.createPane("sentinelimg").style.zIndex = 250;
   map.createPane("clsimg").style.zIndex = 260;
   map.getPane("clsimg").classList.add("leaflet-clsimg-pane");
   map.createPane("polyveil").style.zIndex = 270;        // dims everything outside the stats polygon, over the class layer
@@ -855,8 +855,10 @@
     layers: { cls: null }, retired: { cls: [] }, pending: 0, timer: null,
     stats: new Map(), statSeq: 0,      // per-map pixel counts by URL; only the newest request is painted
   };
+  const sentinel = { on: false, layer: null, request: null, objectUrl: null, readyUrl: null };
 
   const monthLabel = (m) => m.label || `${MONTHS[m.month - 1]} ${m.year}`;
+  const inputMonthLabel = (ym) => `${MONTHS[Number(ym.slice(4)) - 1]} ${ym.slice(0, 4)}`;
   const imgUrl = (m, hidden) => {
     const hide = hidden.size ? `&hide=${[...hidden].sort((a, b) => a - b).join(",")}` : "";
     if (m.path) return `/api/raster/render/class.png?path=${encodeURIComponent(m.path)}&v=${m.v}${hide}`;
@@ -908,12 +910,77 @@
     new Image().src = imgUrl(m, vs.hidden);
   }
 
+  function clearSentinel() {
+    sentinel.request?.abort();
+    if (sentinel.layer) map.removeLayer(sentinel.layer);
+    if (sentinel.objectUrl) URL.revokeObjectURL(sentinel.objectUrl);
+    sentinel.request = sentinel.layer = sentinel.objectUrl = sentinel.readyUrl = null;
+  }
+
+  function sentinelControls(m, reset = false) {
+    const months = m.imagery_months || [], select = $("v-sentinel-month");
+    $("v-sentinel").disabled = !months.length;
+    $("v-sentinel").setAttribute("aria-pressed", String(sentinel.on && !!months.length));
+    if (reset) {
+      select.replaceChildren(...months.map((ym) => new Option(inputMonthLabel(ym), ym)));
+      select.value = months.at(-1) || "";
+    }
+    $("v-sentinel-input").hidden = !sentinel.on || months.length < 2;
+    const windowLabel = $("v-sentinel-window");
+    windowLabel.hidden = months.length < 2;
+    windowLabel.textContent = months.length < 2 ? "" :
+      `Prediction inputs: ${inputMonthLabel(months[0])} to ${inputMonthLabel(months.at(-1))}`;
+  }
+
+  async function showSentinel() {
+    clearSentinel();
+    refreshProbe();
+    const status = $("v-sentinel-status"), m = vs.data.months[vs.idx];
+    const ym = $("v-sentinel-month").value;
+    status.hidden = !sentinel.on || !ym;
+    if (status.hidden) return;
+    const q = new URLSearchParams({ input_month: ym });
+    if (m.path) q.set("path", m.path);
+    const route = m.path ? "/api/raster/imagery" : `/api/jobs/${encodeURIComponent(vs.data.id)}/imagery/${m.key}`;
+    const url = `${route}?${q}`;
+    const request = new AbortController();
+    sentinel.request = request;
+    status.textContent = `Loading Sentinel-2 · ${inputMonthLabel(ym)}…`;
+    let objectUrl;
+    try {
+      const resp = await fetch(url, { signal: request.signal });
+      if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).detail || `Imagery request failed (${resp.status})`);
+      const blob = await resp.blob();
+      if (request.signal.aborted) return;
+      objectUrl = URL.createObjectURL(blob);
+      const image = new Image();
+      image.src = objectUrl;
+      await image.decode();
+      if (request.signal.aborted) return;
+      sentinel.layer = L.imageOverlay(image, m.bounds, { pane: "sentinelimg", interactive: false }).addTo(map);
+      sentinel.objectUrl = objectUrl;
+      sentinel.readyUrl = url;
+      const source = resp.headers.get("X-Sentinel-Source");
+      const note = { saved: "Saved model input", legacy: "Saved composite (original input unverified)",
+        reconstructed: "Reconstructed from cached tiles (original input unverified)" }[source];
+      status.textContent = `Sentinel-2 monthly composite · ${inputMonthLabel(ym)} · ${note || "Source unverified"}`;
+      refreshProbe();
+    } catch (e) {
+      if (!request.signal.aborted) status.textContent = `Sentinel-2 unavailable · ${inputMonthLabel(ym)}: ${e.message}`;
+    } finally {
+      if (objectUrl && objectUrl !== sentinel.objectUrl) URL.revokeObjectURL(objectUrl);
+    }
+  }
+
   function showMonth() {
     if (!viewer.open) return;
     const d = vs.data, m = d.months[vs.idx];
     $("v-month").value = String(vs.idx);
     $("v-month-out").textContent = monthLabel(m);
+    if (sentinel.on) clearSlot("cls");
     swap("cls", imgUrl(m, vs.hidden), m.bounds, "clsimg");
+    sentinelControls(m, true);
+    showSentinel();
     const bits = [];
     if (m.attention && m.stats) bits.push(`${(m.stats.pct_fallback + m.stats.pct_nodata).toFixed(0)}% of the area is fallback or missing: treat this month with care.`);
     if (m.status === "partial" && m.reason) bits.push(m.reason);
@@ -921,7 +988,6 @@
     flag.textContent = bits.join(" "); flag.hidden = !bits.length;
     $("v-ticks").querySelectorAll("i").forEach((t, i) => { t.dataset.on = i === vs.idx ? "1" : "0"; });
     loadStats();
-    refreshProbe();
     clearTimeout(vs.timer);
     vs.timer = setTimeout(() => { prefetch(d.months[vs.idx + 1]); prefetch(d.months[vs.idx - 1]); }, 250);
   }
@@ -1365,18 +1431,21 @@
     box.append(head);
     const rows = el("dl", "probe-rows");
     const add = (k, v, cls) => { rows.append(el("dt", "", k)); const d = el("dd", cls || "", ""); if (v instanceof Node) d.append(v); else d.textContent = v; rows.append(d); };
-    if (r.quality) {
-      const chip = el("span", `q-chip q-${r.quality.value}`, r.quality.label);
-      const note = { 0: "", 1: "gap-filled: not a clean scene", 2: "no usable observation" }[r.quality.value];
+    const addQuality = (data, qualityLabel, acquiredLabel) => {
+      const chip = el("span", `q-chip q-${data.quality.value}`, data.quality.label);
+      const note = { 0: "", 1: "gap-filled: not a clean scene", 2: "no usable observation" }[data.quality.value];
       const wrap = el("span", "q-wrap"); wrap.append(chip);
       if (note) wrap.append(el("small", "", note));
-      const yearly = vs.data.model_kind === "yearly";
-      add(yearly ? "End-month quality" : "Quality", wrap);
-      add(yearly ? "End-month acquired" : "Acquired", r.date || (r.day ? `day ${r.day} of the month` : "—"), "mono");
-    }
+      add(qualityLabel, wrap);
+      add(acquiredLabel, data.date || (data.day ? `day ${data.day} of the month` : "—"), "mono");
+    };
+    const yearly = (m.imagery_months || []).length > 1;
+    if (r.quality) addQuality(r, yearly ? "End-month quality" : "Quality", yearly ? "End-month acquired" : "Acquired");
+    if (r.sentinel?.quality) addQuality(r.sentinel, "Sentinel preview quality", "Sentinel preview acquired");
+    else if (r.sentinelError) add("Sentinel preview", r.sentinelError);
     box.append(rows);
     if (r.quality && r.quality.value === 1 && r.class) {
-      box.append(el("p", "probe-warn", vs.data.model_kind === "yearly"
+      box.append(el("p", "probe-warn", yearly
         ? "The end month uses a fallback pixel; the class also uses the preceding 11 months."
         : "This class was predicted from a fallback pixel; treat it with care."));
     }
@@ -1391,12 +1460,20 @@
     const q = `lat=${probe.latlng.lat}&lng=${probe.latlng.lng}`;
     const url = m.path ? `/api/raster/inspect?path=${encodeURIComponent(m.path)}&${q}`
       : `/api/jobs/${encodeURIComponent(d.id)}/inspect/${m.key}?${q}`;
+    const imageryUrl = sentinel.readyUrl;
     let r;
     try {
       const resp = await fetch(url);
       if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).detail || `request failed (${resp.status})`);
       r = await resp.json();
     } catch (e) { if (seq === probe.seq) toast(e.message); return; }
+    if (imageryUrl && seq === probe.seq) {
+      try {
+        const resp = await fetch(`${imageryUrl}&${q}`);
+        if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).detail || "Could not read the preview pixel.");
+        r.sentinel = await resp.json();
+      } catch (e) { r.sentinelError = e.message; }
+    }
     if (seq !== probe.seq || !viewer.open) return;      // a newer click or month change superseded this answer
     if (probe.outline) map.removeLayer(probe.outline);
     probe.outline = r.outline ? L.polygon(r.outline, { pane: "aoi", color: "#fff", weight: 1.5, fill: false, interactive: false, className: "probe-pixel" }).addTo(map) : null;
@@ -1407,6 +1484,7 @@
   }
   function refreshProbe() {      // stepping through months keeps the same point, so quality can be compared over time
     if (!probe.latlng) return;
+    probe.seq++;
     clearTimeout(probe.timer);
     probe.timer = setTimeout(runProbe, 140);
   }
@@ -1468,7 +1546,7 @@
     if (!viewer.open) return;
     viewer.open = false; pk.loadedArea = null; map.getContainer().classList.remove("probing");
     clearTimeout(vs.timer); clearTimeout(classTimer); cancelAnimationFrame(monthRaf);
-    clearSlot("cls"); clearProbe();
+    clearSlot("cls"); clearSentinel(); sentinel.on = false; clearProbe();
     setBusy(-vs.pending);
     $("viewer").hidden = true; $("legend").hidden = true; $("rail").hidden = true;
     vs.data = null; vs.stats = new Map(); cmp.cache = new Map(); cmp.seq++;
@@ -1562,6 +1640,17 @@
   $("v-month").addEventListener("input", (e) => gotoMonth(Number(e.target.value)));
   $("v-alpha").addEventListener("input", (e) => { setAlpha(Number(e.target.value)); if (!vs.classOn && vs.alpha > 0) setClassOn(true); });
   $("v-blink").addEventListener("click", () => setClassOn(!vs.classOn));
+  $("v-sentinel").addEventListener("click", () => {
+    sentinel.on = !sentinel.on;
+    const m = vs.data.months[vs.idx];
+    if (sentinel.on && vs.retired.cls.length) {
+      clearSlot("cls");
+      swap("cls", imgUrl(m, vs.hidden), m.bounds, "clsimg");
+    }
+    sentinelControls(m);
+    showSentinel();
+  });
+  $("v-sentinel-month").addEventListener("change", showSentinel);
 
   document.addEventListener("keydown", (e) => {
     if (!viewer.open || e.ctrlKey || e.metaKey || e.altKey) return;

@@ -7,7 +7,7 @@ what a pixel looks like happens here:
   transparent;
 * capped at about ``MAX_PX`` on the long side, and cached in the cache area keyed by the source's identity.
 
-Images (7-band composites) are never rendered; the pixel popup only reads one for quality and date.
+Sentinel previews use the class map's display grid, with transparent pixels where imagery is missing.
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from PIL import Image
 from rasterio.enums import Resampling
 from rasterio.warp import calculate_default_transform, reproject
 
+from landcover.imagery import PREVIEW_NAMES, RGB_BANDS, natural_colour
 from landcover.storage import Ref
 
 from . import rasters
@@ -165,6 +166,34 @@ def render_png(src: "Ref | Path | str", kind: str, hidden: frozenset[int] | set[
     return png
 
 
+def sentinel_png(source: Ref, cls: Ref) -> Path:
+    """Render a compact preview or legacy composite onto the class map's exact display grid."""
+    png = rasters.derived_file(source, f".sentinel-v1.{rasters.identity(cls)}.png")
+    with _lock_for(str(png)):
+        if png.exists():
+            return png
+        with cls.read() as local, rasterio.open(local) as reference:
+            grid = _target_grid(reference, MAX_PX)
+            bounds, crs = reference.bounds, reference.crs
+        with source.read() as local, rasterio.open(local) as src:
+            if src.crs != crs or not np.allclose(src.bounds, bounds, atol=1e-5, rtol=0):
+                raise RenderError("Sentinel imagery does not align with the class map.")
+            if src.descriptions == PREVIEW_NAMES:
+                data, tr = _read_decimated(src, [1, 2, 3, 5], MAX_PX, Resampling.nearest)
+                rgb = data[:3]
+            elif src.count == QUALITY_BAND:
+                data, tr = _read_decimated(src, [*RGB_BANDS, QUALITY_BAND], MAX_PX, Resampling.nearest)
+                rgb = natural_colour(data[:3])
+            else:
+                raise RenderError("The saved imagery is not a Sentinel-2 composite or preview.")
+        alpha = (data[-1] != QUALITY_NODATA).astype(np.uint8) * 255
+        rgba = _warp(np.concatenate((rgb, alpha[None])), tr, crs, grid, Resampling.nearest, 0, np.uint8)
+        tmp = png.with_name(png.name + ".tmp")
+        Image.fromarray(np.moveaxis(rgba, 0, -1), "RGBA").save(tmp, format="PNG", compress_level=3)
+        os.replace(tmp, png)
+    return png
+
+
 def excluded_codes(model: dict | None) -> frozenset[int]:
     return frozenset() if (model or {}).get("kind") == "yearly" else EXCLUDED_CODES
 
@@ -283,8 +312,12 @@ def inspect(class_map: Path | None, image: Path | None, lat: float, lng: float, 
             vals = s["values"]
             if len(vals) == len(SLIM_BANDS):          # slim quality raster: (day, quality)
                 day, q = int(vals[SLIM_BANDS[0] - 1]), int(vals[SLIM_BANDS[1] - 1])
-            else:                                     # legacy 7-band image
+            elif len(vals) == len(PREVIEW_NAMES):      # compact RGB, day, quality
+                day, q = int(vals[3]), int(vals[4])
+            elif len(vals) == QUALITY_BAND:            # legacy 7-band image
                 q, day = int(vals[QUALITY_BAND - 1]), int(vals[DAY_BAND - 1])
+            else:
+                raise RenderError("Unsupported raster for acquisition day and quality.")
             out["quality"] = {"value": q, "label": QUALITY_LABELS.get(q, f"unknown ({q})")}
             if q != QUALITY_NODATA and day > 0:
                 out["day"] = day

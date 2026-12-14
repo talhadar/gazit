@@ -30,6 +30,7 @@ from shapely.geometry.base import BaseGeometry
 from . import classmap_store
 from .aoi import GridTile, target_epsg
 from .composite_core import QUALITY_NODATA
+from .imagery import PREVIEW_SUFFIX, write_preview
 from .mosaic import mosaic_month, polygon_mask, project_geometry, target_grid
 from .paths import composite_path
 from .predict import _write_cog as _write_class_cog
@@ -232,7 +233,7 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
                    yearly_months: "list[tuple[int, int]] | None" = None) -> ClassifiedMonth:
     """Mosaic (buffered, unmasked), predict, then crop both outputs to the polygon.
 
-    Writes ``<name>_YYYYMM_quality.tif``, ``<name>_YYYYMM_class.tif`` and ``<name>_YYYYMM.stats.json`` into ``out_dir``;
+    Writes the quality raster, class map, Sentinel preview and stats into ``out_dir``;
     the buffered intermediates live in ``out_dir/work`` and are removed afterwards.
 
     With ``model_run`` (and ``refine_run``) the class map store is used: a finished month for the same polygon,
@@ -311,8 +312,12 @@ def _classify_uncached(aoi, tiles, year, month, out_dir, name, predictor, compos
     final_quality, final_class = out_dir / f"{stem}_quality.tif", out_dir / f"{stem}_class.tif"
     staged_quality, staged_class = work / final_quality.name, work / final_class.name
     h, w = crop_to_polygon(aoi, buffered.image, pred, staged_quality, staged_class, buffer_px=buffer_px)
+    final_preview = out_dir / f"{stem}{PREVIEW_SUFFIX}"
+    staged_preview = work / final_preview.name
+    write_preview(buffered.image, staged_preview, aoi=aoi, window=Window(buffer_px, buffer_px, w, h))
     staged_quality.replace(final_quality)
     staged_class.replace(final_class)
+    staged_preview.replace(final_preview)
 
     manifest = None
     src_manifest = pred.with_name(pred.name.replace("_class.tif", ".json"))
@@ -332,7 +337,7 @@ def _classify_uncached(aoi, tiles, year, month, out_dir, name, predictor, compos
     stats_path.write_text(json.dumps(stats, indent=1))
     if entry is not None and publish:
         classmap_store.publish(entry, aoi, year, month,
-                               [final_quality, final_class, stats_path] + ([manifest] if manifest else []))
+                               [final_quality, final_class, final_preview, stats_path] + ([manifest] if manifest else []))
         log.info("%s: published to %s", stem, entry)
     log.info("%s: classified, %d x %d px", stem, w, h)
     return ClassifiedMonth(final_quality, final_class, stats_path, stats, manifest)

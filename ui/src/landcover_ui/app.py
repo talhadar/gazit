@@ -18,6 +18,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from rasterio.errors import RasterioError
 from shapely.geometry import mapping, shape
 
 from landcover import classmap_store
@@ -31,6 +32,7 @@ from . import classmap
 from . import compare
 from . import export
 from . import fsbrowse, s3browse
+from . import imagery
 from . import pairing
 from . import picker
 from . import polygons
@@ -573,6 +575,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         s = svc.get()
         job = _job_or_404(job_id)
         folder = _results_path(job)
+        model = job.get("model") or {}
         months, first_class = [], None
         for m in job.get("months", []):
             files = render.month_files(folder, m)
@@ -588,8 +591,8 @@ def create_app(services: Services | None = None) -> FastAPI:
             months.append({"year": m["year"], "month": m["month"], "key": f"{m['year']}{m['month']:02d}",
                            "status": m["status"], "attention": bool(m.get("attention")),
                            "reason": m.get("reason"), "stats": m.get("stats"), "has_class": True,
-                           "bounds": bounds, "v": _version(files["class"], job.get("model"))})
-        model = job.get("model") or {}
+                           "bounds": bounds, "v": _version(files["class"], model),
+                           "imagery_months": imagery.input_months((m["year"], m["month"]), model)})
         codes = render.refinement_codes(model) if (job.get("options") or {}).get("refine") else {}
         return {"id": job_id, "name": job["name"], "model": model.get("id"), "model_kind": model.get("kind"),
                 "refined": bool(codes), "months": months,
@@ -612,6 +615,43 @@ def create_app(services: Services | None = None) -> FastAPI:
             raise HTTPException(422, str(e))
         # the page adds ?v=<mtime>, so a rebuilt month gets a new URL and an old one can be cached for good
         return FileResponse(png, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
+
+    def _sentinel(cls: Ref, ym: tuple[int, int] | None, job: dict | None,
+                  input_month: str | None, lat: float | None, lng: float | None):
+        months = imagery.input_months(ym, (job or {}).get("model"))
+        if not months:
+            raise HTTPException(404, "The class map has no recorded prediction month.")
+        anchor = months[-1]
+        selected = input_month if input_month is not None else anchor
+        if selected not in months:
+            raise HTTPException(422, "Select a Sentinel input month for this prediction.")
+        if (lat is None) != (lng is None):
+            raise HTTPException(422, "Supply both lat and lng to inspect Sentinel imagery.")
+        try:
+            source, provenance = imagery.source(cls, selected, anchor, job)
+            if lat is not None and lng is not None:
+                with source.read() as local:
+                    pixel = render.inspect(None, local, lat, lng, {}, int(selected[:4]), int(selected[4:]))
+                return {"quality": pixel["quality"], "day": pixel["day"], "date": pixel["date"]}
+            png = render.sentinel_png(source, cls)
+        except (imagery.ImageryUnavailable, FileNotFoundError) as e:
+            raise HTTPException(404, str(e)) from e
+        except (RasterioError, OSError, ValueError) as e:
+            log.warning("Sentinel preview for %s (%s): %s", cls.name, selected, e)
+            raise HTTPException(422, "Could not read or align Sentinel imagery for this month.") from e
+        return FileResponse(png, media_type="image/png",
+                            headers={"X-Sentinel-Source": provenance, "Cache-Control": "private, no-cache"})
+
+    @app.get("/api/jobs/{job_id}/imagery/{ym}")
+    def job_imagery(job_id: str, ym: str, input_month: str | None = None,
+                    lat: float | None = None, lng: float | None = None):
+        """The aligned Sentinel preview, or acquisition details when lat/lng are provided."""
+        job = _job_or_404(job_id)
+        month = _month_or_404(job, ym)
+        files = render.month_files(_results_path(job), month)
+        if "class" not in files:
+            raise HTTPException(404, f"no class map for {ym}")
+        return _sentinel(files["class"], (month["year"], month["month"]), job, input_month, lat, lng)
 
     # ------------------------------------------------------------------ per-map statistics
     def _polygon_or_404(poly: str) -> tuple[dict, Any]:
@@ -714,18 +754,18 @@ def create_app(services: Services | None = None) -> FastAPI:
         return _pixel(lat, lng, files.get("class"), files.get("image"), names, month["year"], month["month"],
                       excluded=render.excluded_codes(model))
 
-    def _folder_model(cls: Ref) -> tuple[dict | None, dict]:
-        """The model (and refinement codes) of the job folder a class map sits in, if its job.json says."""
-        model, codes = None, {}
-        job = None
+    def _folder_job(cls: Ref) -> dict | None:
         try:
             job = cls.sibling("job.json").read_json()
         except (OSError, ValueError):
-            job = _job_owning(cls)        # a results folder holds no job.json: ask the store
-        if isinstance(job, dict):
-            model = job.get("model")
-            if model and (job.get("options") or {}).get("refine"):
-                codes = render.refinement_codes(model)
+            return _job_owning(cls)        # a results folder holds no job.json: ask the store
+        return job if isinstance(job, dict) else None
+
+    def _folder_model(cls: Ref) -> tuple[dict | None, dict]:
+        """The model (and refinement codes) of the job folder a class map sits in, if its job.json says."""
+        job = _folder_job(cls) or {}
+        model = job.get("model")
+        codes = render.refinement_codes(model) if model and (job.get("options") or {}).get("refine") else {}
         return model, codes
 
     def _job_owning(cls: Ref) -> dict | None:
@@ -804,7 +844,8 @@ def create_app(services: Services | None = None) -> FastAPI:
             months.append({"year": ym[0] if ym else None, "month": ym[1] if ym else None,
                            "key": f"m{i}" if len(entries) > 1 else "file", "label": label, "path": _ref_str(src),
                            "job": job, "status": "done", "attention": False, "reason": None, "stats": None,
-                           "has_class": True, "bounds": bounds, "v": _version(cls, model)})
+                           "has_class": True, "bounds": bounds, "v": _version(cls, model),
+                           "imagery_months": imagery.input_months(ym, model)})
             for row in _folder_legend(cls):
                 legend_rows.setdefault(row["code"], row)
         legend = [legend_rows[c] for c in sorted(legend_rows)]
@@ -826,6 +867,13 @@ def create_app(services: Services | None = None) -> FastAPI:
         except render.RenderError as e:
             raise HTTPException(422, str(e))
         return FileResponse(png, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.get("/api/raster/imagery")
+    def raster_imagery(path: str, input_month: str | None = None,
+                       lat: float | None = None, lng: float | None = None):
+        src = _picker_call(_allowed, path)
+        cls, _ = _picker_call(picker.class_and_image, src)
+        return _sentinel(cls, picker.year_month(src), _folder_job(cls), input_month, lat, lng)
 
     # ------------------------------------------------------------------ comparison of two maps
     def _compare_side(ref: str) -> dict:

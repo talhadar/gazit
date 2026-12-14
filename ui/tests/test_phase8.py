@@ -2,7 +2,9 @@
 
 Synthetic rasters in a temporary job folder; no network, no browser.
 """
+import io
 import json
+import shutil
 
 import numpy as np
 from landcover.paths import storage
@@ -14,6 +16,7 @@ rasterio = pytest.importorskip("rasterio")
 from affine import Affine  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from PIL import Image  # noqa: E402
+from rasterio.warp import transform  # noqa: E402
 
 from landcover_ui import app as app_mod  # noqa: E402
 from landcover_ui import render  # noqa: E402
@@ -85,7 +88,6 @@ def png(c, ym, kind, **params):
     r = c.get(f"/api/jobs/{c.job_id}/render/{ym}/{kind}.png", params=params)
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "image/png"
-    import io
     return Image.open(io.BytesIO(r.content)).convert("RGBA")
 
 
@@ -101,8 +103,6 @@ def test_viewer_lists_only_finished_months_with_bounds_and_legend(job):
 
 
 def test_yearly_human_made_is_visible_counted_and_inspectable(job):
-    from rasterio.warp import transform
-
     before = np.asarray(png(job, "202103", "class"))
     assert not ((before[..., :3] == COLORS[2]).all(-1) & (before[..., 3] == 255)).any()
     before_version = job.get(f"/api/jobs/{job.job_id}/viewer").json()["months"][0]["v"]
@@ -138,7 +138,6 @@ def test_yearly_human_made_is_visible_counted_and_inspectable(job):
     assert result["class"] == {"code": 2, "name": "human_made"}
     response = job.get("/api/raster/render/class.png", params={"path": path})
     assert response.status_code == 200
-    import io
     raster_image = np.asarray(Image.open(io.BytesIO(response.content)).convert("RGBA"))
     assert ((raster_image[..., :3] == COLORS[2]).all(-1) & (raster_image[..., 3] == 255)).any()
 
@@ -205,6 +204,65 @@ def test_images_cannot_be_rendered(job):
         render.render_png(job.folder / "field_202103.tif", "image")
 
 
+def test_sentinel_overlay_uses_true_colour_class_bounds_and_quality(job):
+    path = job.folder / "field_202103.tif"
+    with rasterio.open(path, "r+") as src:
+        rgb = np.broadcast_to(np.array([0, 750, 3000], dtype=np.int16)[:, None, None], (3, H, W)).copy()
+        src.write(rgb, indexes=[1, 2, 3])
+        src.write(np.full((H, W), 9, np.int16), 6)
+    endpoint = f"/api/jobs/{job.job_id}/imagery/202103"
+    response = job.get(endpoint)
+    assert response.status_code == 200 and response.headers["X-Sentinel-Source"] == "legacy"
+    preview = Image.open(io.BytesIO(response.content))
+    assert preview.size == png(job, "202103", "class").size
+    rgba = np.asarray(preview)
+    assert (rgba[..., 3] == 0).any()
+    np.testing.assert_array_equal(np.unique(rgba[rgba[..., 3] == 255, :3], axis=0), [[255, 128, 0]])
+    lon, lat = transform("EPSG:32636", "EPSG:4326", [ORIGIN[0] + 65], [ORIGIN[1] - 205])
+    assert job.get(endpoint, params={"lat": lat[0], "lng": lon[0]}).json() == {
+        "quality": {"value": 1, "label": "fallback"}, "day": 9, "date": "2021-03-09",
+    }
+    picked = job.get("/api/raster/imagery", params={"path": str(job.folder / "field_202103_class.tif")})
+    assert picked.content == response.content
+
+
+def test_yearly_input_imagery_never_substitutes_another_month(job, tmp_path):
+    from landcover.aoi import Aoi, select_tiles
+    from landcover.classify_month import classify_month
+    from landcover.paths import composite_path
+
+    from tests.test_classify_month import AOI, fake_predictor, write_tile
+
+    store = job.svc.get().store
+    j = store.load(job.job_id)
+    j["model"]["kind"] = "yearly"
+    tiles = select_tiles(AOI).selected
+    j["tiles"] = [tile.name for tile in tiles]
+    store.save(j)
+    (job.folder / "aoi.geojson").write_text(json.dumps(Aoi(AOI).geojson()))
+    tile_image = write_tile(tmp_path)
+    classify_month(AOI, tiles, 2021, 3, job.folder, "field", fake_predictor([]),
+                   composite_for=lambda *_: tile_image)
+    viewer = job.get(f"/api/jobs/{job.job_id}/viewer").json()
+    months = viewer["months"][0]["imagery_months"]
+    assert len(months) == 12 and months[0] == "202004" and months[-1] == "202103"
+
+    endpoint = f"/api/jobs/{job.job_id}/imagery/202103"
+    assert job.get(endpoint).headers["X-Sentinel-Source"] == "saved"
+    assert job.get(endpoint, params={"input_month": "202104"}).status_code == 422
+    unavailable = job.get(endpoint, params={"input_month": "202102"})
+    assert unavailable.status_code == 404 and "tile composites" in unavailable.json()["detail"]
+    for tile in tiles:
+        with composite_path(tile.name, 2021, 2).write() as dest:
+            shutil.copyfile(tile_image, dest)
+    response = job.get(endpoint, params={"input_month": "202102"})
+    assert response.status_code == 200 and response.headers["X-Sentinel-Source"] == "reconstructed"
+    assert Image.open(io.BytesIO(response.content)).size == png(job, "202103", "class").size
+    lon, lat = AOI.representative_point().coords[0]
+    sample = job.get(endpoint, params={"input_month": "202102", "lat": lat, "lng": lon})
+    assert sample.json()["date"] == "2021-02-07"
+
+
 def test_resolution_is_capped_and_results_are_cached(job):
     src = job.folder / "field_202103_class.tif"
     out = render.render_png(src, "class", max_px=16)
@@ -246,11 +304,11 @@ def test_outputs_outside_the_job_folder_are_never_read(job):
 
 def test_page_ships_the_viewer_controls(job):
     html = job.get("/").text
-    for ident in ("v-month", "v-alpha", "v-blink", "legend-list", "v-close"):
+    for ident in ("v-month", "v-alpha", "v-blink", "v-sentinel", "v-sentinel-month", "legend-list", "v-close"):
         assert f'id="{ident}"' in html
     assert 'id="v-alpha"' in html and 'value="60"' in html           # alpha defaults to 60%
     js = job.get("/static/app.js").text
-    assert "ALPHA_STEP = 10" in js and "Sentinel-2" not in js and '"s2"' not in js
+    assert "ALPHA_STEP = 10" in js
 
 
 def test_job_month_rows_tag_reused_months(job):

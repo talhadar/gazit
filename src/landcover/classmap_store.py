@@ -5,6 +5,7 @@ Layout (kind ``classmaps``)::
     <aoi hash>/aoi.geojson                         the exact polygon, written once
     <aoi hash>/v<version>/<model key>/YYYYMM_class.tif
                                       YYYYMM_quality.tif
+                                      YYYYMM_sentinel.tif (newly classified months)
                                       YYYYMM_class.json   (refined runs only)
                                       YYYYMM.stats.json   (written last: its presence means "complete")
 

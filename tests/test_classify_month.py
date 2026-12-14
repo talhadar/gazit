@@ -12,6 +12,7 @@ from landcover import classmap_store as store
 from landcover.aoi import GridTile
 from landcover.classify_month import ClassifyError, PREDICT_BUFFER_PX, classify_month, crop_to_polygon
 from landcover.composite_io import _write_cog
+from landcover.imagery import write_preview
 from landcover.mosaic import polygon_mask, project_geometry, target_grid
 from landcover.predict import COLORMAP, _write_cog as write_class
 
@@ -87,6 +88,25 @@ def test_quality_raster_is_slim_and_matches_buffered_mosaic(result):
     buffered = calls[0][2][:, B:B + H0, B:B + W0]
     np.testing.assert_array_equal(img[0][inside], buffered[5][inside])  # day, no shift
     np.testing.assert_array_equal(img[1][inside], buffered[6][inside])  # quality
+
+
+def test_sentinel_preview_preserves_the_crop_and_quality(result):
+    res, _, job = result
+    with rasterio.open(job / "aoi_202403_sentinel.tif") as preview, rasterio.open(res.quality) as quality:
+        assert preview.transform == quality.transform
+        assert preview.bounds == quality.bounds and preview.crs == quality.crs
+        np.testing.assert_array_equal(preview.read([4, 5]), quality.read())
+        assert (preview.read(1)[quality.read(2) == 0] > 0).all()
+
+
+def test_sentinel_preview_caps_resolution_without_changing_coverage(tmp_path):
+    source, output = tmp_path / "input.tif", tmp_path / "preview.tif"
+    data = np.zeros((7, 24, 5000), np.int16)
+    _write_cog(source, data, TR0, CRS.from_epsg(EPSG))
+    write_preview(source, output)
+    with rasterio.open(source) as full, rasterio.open(output) as preview:
+        assert preview.width == 2048 and preview.height > 0
+        assert tuple(preview.bounds) == pytest.approx(tuple(full.bounds), abs=1e-6, rel=0)
 
 
 def test_masking_outside_polygon(result):
@@ -167,6 +187,8 @@ def test_second_call_copies_without_predicting_or_mosaicking(stored):
     assert again.class_map == tmp / "job2" / "other_202403_class.tif"
     assert again.class_map.read_bytes() == first.class_map.read_bytes()
     assert again.quality.read_bytes() == first.quality.read_bytes()
+    assert (tmp / "job2" / "other_202403_sentinel.tif").read_bytes() == (
+        tmp / "job1" / "aoi_202403_sentinel.tif").read_bytes()
     assert again.stats == first.stats and again.stats_path.exists()
 
 

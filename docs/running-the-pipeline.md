@@ -221,7 +221,7 @@ uv run landcover mosaic -c configs/v1.yaml --area my_area.geojson --to 2026-10 -
 With `--classify`, each month is first looked up in the class map store (see **Locations** above) under the
 exact `--model-run` / `--refine-run` given. A hit copies the files into the results folder as
 `<name>_YYYYMM_*` without mosaicking or predicting, and the log names the store entry; a miss classifies as
-usual and publishes the cropped class map, quality raster, stats (and refined-class manifest) to the store.
+usual and publishes the cropped class map, quality raster, Sentinel preview, stats (and refined-class manifest) to the store.
 
 - `--no-reuse`: skip the lookup, always classify, and overwrite the store entry (also repairs a bad entry).
 - `--no-publish`: still reuse from the store, but never write to it. The UI job runner passes it for months where
@@ -236,6 +236,22 @@ The plan preview and job creation check the store the same way (latest model, it
 with a complete entry are `reused: true` in `/api/plan`, their composites drop out of `to_build`, the confirmation
 prompt and the credentials check, and the summary carries `months` and `reused_months`. The plan is a preview; the
 runner decides again when it runs.
+
+## Compare a class map with Sentinel-2 imagery
+
+Open a completed result and toggle **Sentinel-2** in the viewer. Use **Class layer** opacity or toggle **Classes**
+to compare predictions with the natural-colour monthly composite underneath. A composite can use different
+acquisition dates across the area; click the map to see the date and clean/fallback quality of the preview pixel.
+This is a visual spot check, not an accuracy score.
+
+For yearly v1 results the image starts at the end of the rolling window. Use **Sentinel input month** to inspect
+other inputs without changing the predicted class map. Newly classified months save an end-month preview (up to
+2048 pixels on its long side) alongside the result, and that preview is copied when the result is reused.
+Imagery for older results and other months in the yearly window can be reconstructed when the required
+cached tile composites still exist. Such images
+are labeled as reconstructed, since the current composites may differ from the original inputs. If composites
+are missing, imagery is unavailable for that month; the viewer never substitutes a different month. Enable
+**Keep composites** on jobs when you need the earlier inputs to remain available.
 
 ## Seasonal jobs (anchor + lag composites)
 

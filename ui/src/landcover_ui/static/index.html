@@ -193,9 +193,16 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8s2.6-4.5 7-4.5S15 8 15 8s-2.600 4.500-7 4.500S1 8 1 8z" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg>
           Classes
         </button>
+        <button type="button" id="v-sentinel" class="btn" aria-pressed="false">Sentinel-2</button>
         <span class="v-keys mono"><kbd>C</kbd> blink <kbd>[</kbd> <kbd>]</kbd> alpha &plusmn;10%</span>
         <span class="v-busy mono" id="v-busy" hidden>rendering&hellip;</span>
       </div>
+      <div class="v-sentinel-input" id="v-sentinel-input" hidden>
+        <label for="v-sentinel-month">Sentinel input month</label>
+        <select id="v-sentinel-month"></select>
+      </div>
+      <p class="v-sentinel-note mono" id="v-sentinel-window" hidden></p>
+      <p class="v-sentinel-note mono" id="v-sentinel-status" role="status" hidden></p>
     </section>
     <div class="rail" id="rail" hidden>
       <aside class="legend" id="legend" aria-label="Legend" hidden>
