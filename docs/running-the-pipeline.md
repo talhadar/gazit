@@ -279,6 +279,8 @@ composites and finished maps; cleanup keeps composites needed by later results, 
 window-only composites. Enable keeping composites when they are needed after the job. The model's matching v1
 config is selected with `LANDCOVER_CONFIG` (default `configs/v1.yaml`); the model must match its configured features
 and class codes. Stage-2 refinement is not applied to v1.
+V1 predicts `human_made` as one class; it does not split buildings from other human-made areas. When comparing
+v1 to a model whose UI hides `human_made`, that class is excluded from both sides of the comparison.
 
 ## Area-of-interest plan (`mosaic --plan`)
 

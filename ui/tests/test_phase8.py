@@ -100,6 +100,70 @@ def test_viewer_lists_only_finished_months_with_bounds_and_legend(job):
     assert legend[1]["name"] == "agri" and legend[1]["color"] == list(COLORS[1])   # colours come from the raster
 
 
+def test_yearly_human_made_is_visible_counted_and_inspectable(job):
+    from rasterio.warp import transform
+
+    before = np.asarray(png(job, "202103", "class"))
+    assert not ((before[..., :3] == COLORS[2]).all(-1) & (before[..., 3] == 255)).any()
+    before_version = job.get(f"/api/jobs/{job.job_id}/viewer").json()["months"][0]["v"]
+    path = str(job.folder / "field_202103_class.tif")
+    before_raster_version = job.get("/api/raster/viewer", params={"path": path}).json()["months"][0]["v"]
+    store = job.svc.get().store
+    j = store.load(job.job_id)
+    j["model"]["kind"] = "yearly"
+    j["model"]["classes"]["2"] = "human_made"
+    store.save(j)
+    base = f"/api/jobs/{job.job_id}"
+    viewer = job.get(f"{base}/viewer").json()
+    assert viewer["months"][0]["v"] != before_version
+    legend = {r["code"]: r for r in viewer["legend"]}
+    assert legend[2]["name"] == "human_made"
+    image = np.asarray(png(job, "202103", "class"))
+    assert ((image[..., :3] == COLORS[2]).all(-1) & (image[..., 3] == 255)).any()
+    stats = job.get(f"{base}/stats/202103").json()
+    assert stats["counts"]["2"] == 25
+    lon, lat = transform("EPSG:32636", "EPSG:4326",
+                         [ORIGIN[0] + 325], [ORIGIN[1] - 225])
+    pixel = job.get(f"{base}/inspect/202103", params={"lat": lat[0], "lng": lon[0]}).json()
+    assert pixel["class"] == {"code": 2, "name": "human_made"}
+    comparison = job.get("/api/compare", params={"a": f"job:{job.job_id}/202103",
+                                                  "b": f"job:{job.job_id}/202104"}).json()
+    assert next(row for row in comparison["classes"] if row["code"] == 2)["from"]["pixels"] == 25
+    assert 2 in comparison["transitions"]["codes"]
+    raster_viewer = job.get("/api/raster/viewer", params={"path": path}).json()
+    assert raster_viewer["months"][0]["v"] != before_raster_version
+    assert 2 in {r["code"] for r in raster_viewer["legend"]}
+    assert job.get("/api/raster/stats", params={"path": path}).json()["counts"]["2"] == 25
+    result = job.get("/api/raster/inspect", params={"path": path, "lat": lat[0], "lng": lon[0]}).json()
+    assert result["class"] == {"code": 2, "name": "human_made"}
+    response = job.get("/api/raster/render/class.png", params={"path": path})
+    assert response.status_code == 200
+    import io
+    raster_image = np.asarray(Image.open(io.BytesIO(response.content)).convert("RGBA"))
+    assert ((raster_image[..., :3] == COLORS[2]).all(-1) & (raster_image[..., 3] == 255)).any()
+
+
+def test_mixed_model_comparison_excludes_human_made_on_both_sides(job):
+    store = job.svc.get().store
+    yearly = store.load(job.job_id)
+    original_model = dict(yearly["model"])
+    yearly["model"]["kind"] = "yearly"
+    store.save(yearly)
+    other = store.create({"type": "Feature", "geometry": None, "properties": {}}, yearly["plan"],
+                         name="field", config="x.yaml", model=original_model)
+    folder = store.folder(other["id"]).local_path()
+    write_class(folder / "field_202103_class.tif")
+    other["months"][0]["status"] = "done"
+    other["months"][0]["outputs"] = {"class_map": "field_202103_class.tif"}
+    store.save(other)
+    result = job.get("/api/compare", params={"a": f"job:{job.job_id}/202103",
+                                             "b": f"job:{other['id']}/202103"}).json()
+    assert "2" not in result["from"]["counts"] and "2" not in result["to"]["counts"]
+    assert 2 not in result["transitions"]["codes"]
+    assert all(row["code"] != 2 for row in result["classes"])
+    assert any("excluded from both sides" in warning for warning in result["warnings"])
+
+
 def test_refined_classes_join_the_legend_with_their_names(job, tmp_path):
     from tests.conftest import make_run
     run = make_run("stage2", {"output_codes": {"building": 4, "other_human_made": 5}})

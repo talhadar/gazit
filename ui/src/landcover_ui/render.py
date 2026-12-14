@@ -32,8 +32,7 @@ from . import rasters
 MAX_PX = 4096
 WEB_MERCATOR = "EPSG:3857"
 CLASS_NODATA = 255
-# Classes the UI never shows or counts: not in the legend, the map, the statistics, the comparison, the pixel
-# popup or any export. 2 = human_made (WorldCover built-up / Esri built area).
+# Default exclusions for existing non-yearly models.
 EXCLUDED_CODES = frozenset({2})
 QUALITY_BAND = 7              # 1-based: five reflectance bands, acquisition day, quality
 QUALITY_NODATA = 2
@@ -141,7 +140,7 @@ def _png_suffix(kind: str, hidden: frozenset[int], max_px: int) -> str:
 
 
 def render_png(src: "Ref | Path | str", kind: str, hidden: frozenset[int] | set[int] = frozenset(), *,
-               max_px: int = MAX_PX) -> Path:
+               max_px: int = MAX_PX, excluded: frozenset[int] = EXCLUDED_CODES) -> Path:
     """Render the class map ``src`` (a path, URI or Ref) to a PNG in the cache area and return its path.
 
     The PNG is keyed by the source's identity (URI + ETag/size), so a rewritten source is re-rendered and
@@ -150,7 +149,7 @@ def render_png(src: "Ref | Path | str", kind: str, hidden: frozenset[int] | set[
     if kind not in KINDS:
         raise RenderError(f"cannot render {kind!r}: only class maps are shown")
     ref = rasters.locate(src)
-    hidden = frozenset(hidden) | EXCLUDED_CODES
+    hidden = frozenset(hidden) | excluded
     try:
         png = rasters.derived_file(ref, _png_suffix(kind, hidden, max_px))
     except FileNotFoundError:
@@ -166,6 +165,10 @@ def render_png(src: "Ref | Path | str", kind: str, hidden: frozenset[int] | set[
     return png
 
 
+def excluded_codes(model: dict | None) -> frozenset[int]:
+    return frozenset() if (model or {}).get("kind") == "yearly" else EXCLUDED_CODES
+
+
 def legend(model: dict | None, class_map: "Ref | Path | None", refine_codes: dict | None = None) -> list[dict]:
     """Legend rows ``{code, name, color, refined}`` from the run's class list (and the stage-2 output codes
     when the job was refined); colours come from the class map's colour table."""
@@ -179,7 +182,7 @@ def legend(model: dict | None, class_map: "Ref | Path | None", refine_codes: dic
             with ref.read() as local:
                 table = colour_table(local)
     rows = []
-    for i, code in enumerate(sorted(c for c in names if c not in EXCLUDED_CODES)):
+    for i, code in enumerate(sorted(c for c in names if c not in excluded_codes(model))):
         rgb = table.get(code) or FALLBACK_PALETTE[i % len(FALLBACK_PALETTE)]
         rows.append({"code": code, "name": names[code], "color": list(rgb), "refined": code in refined})
     return rows
@@ -254,7 +257,8 @@ def _sample(path: Path, lon: float, lat: float) -> dict | None:
 
 
 def inspect(class_map: Path | None, image: Path | None, lat: float, lng: float, names: dict[int, str],
-            year: int | None = None, month: int | None = None) -> dict:
+            year: int | None = None, month: int | None = None,
+            excluded: frozenset[int] = EXCLUDED_CODES) -> dict:
     """What a click at (lat, lng) hits: class name and code from the class map, quality and acquisition day
     from the image. Each file is sampled on its own grid, so a pair that drifted apart would still be honest."""
     if not (math.isfinite(lat) and math.isfinite(lng) and -90 <= lat <= 90 and -180 <= lng <= 180):
@@ -268,7 +272,7 @@ def inspect(class_map: Path | None, image: Path | None, lat: float, lng: float, 
             out["outline"], out["pixel"] = s["outline"], [s["row"], s["col"]]
             code = int(s["values"][0])
             nodata = int(s["nodata"]) if s["nodata"] is not None else CLASS_NODATA
-            if code != nodata and code != CLASS_NODATA and code not in EXCLUDED_CODES:
+            if code != nodata and code != CLASS_NODATA and code not in excluded:
                 out["class"] = {"code": code, "name": names.get(code)}
     if image is not None:
         s = _sample(image, lng, lat)

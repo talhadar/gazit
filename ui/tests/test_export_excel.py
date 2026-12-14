@@ -42,6 +42,19 @@ def test_workbook_has_five_sheets_and_numbers_match_the_panel(job):
     assert pc.cell(3, 2).value == pytest.approx(t["matrix"][0][0] / sum(t["matrix"][0]) * 100)
 
 
+def test_yearly_human_made_is_in_comparison_and_time_series(job):
+    store = job.svc.get().store
+    j = store.load(job.job_id)
+    j["model"]["kind"] = "yearly"
+    j["model"]["classes"]["2"] = "human_made"
+    store.save(j)
+    wb = _wb(job.get("/api/export/excel", params=_params(job)))
+    rows = list(wb["Comparison"].values)
+    row = next(row for row in rows[1:] if row[0] == 2)
+    assert row[1] == "human_made" and row[2] == row[4] == 25
+    assert any("human_made" in row and 25 in row for row in list(wb["Class stats"].values)[1:])
+
+
 def test_cells_are_numbers_not_text(job):
     wb = _wb(job.get("/api/export/excel", params=_params(job)))
     first_number_col = {"Class stats": 5, "Comparison": 3, "Transitions (pixels)": 2, "Transitions (row %)": 2}

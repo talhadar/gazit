@@ -360,12 +360,13 @@ def create_app(services: Services | None = None) -> FastAPI:
         lp = ref.local_path()
         return str(lp) if lp is not None else ref.uri
 
-    def _version(ref: Ref) -> int:
-        """Cache-busting number for the page's ?v=: changes when the source's identity does."""
+    def _version(ref: Ref, model: dict | None = None) -> int | str:
+        """Cache-busting version for the source and its display policy."""
         try:
-            return int(rasters.identity(ref)[:8], 16)
+            version = int(rasters.identity(ref)[:8], 16)
         except FileNotFoundError:
-            return 0
+            version = 0
+        return f"{version}-yearly" if (model or {}).get("kind") == "yearly" else version
 
     def _settings_path() -> Path:
         """Beside the jobs folder when it is local, else in the local cache area."""
@@ -587,7 +588,7 @@ def create_app(services: Services | None = None) -> FastAPI:
             months.append({"year": m["year"], "month": m["month"], "key": f"{m['year']}{m['month']:02d}",
                            "status": m["status"], "attention": bool(m.get("attention")),
                            "reason": m.get("reason"), "stats": m.get("stats"), "has_class": True,
-                           "bounds": bounds, "v": _version(files["class"])})
+                           "bounds": bounds, "v": _version(files["class"], job.get("model"))})
         model = job.get("model") or {}
         codes = render.refinement_codes(model) if (job.get("options") or {}).get("refine") else {}
         return {"id": job_id, "name": job["name"], "model": model.get("id"), "model_kind": model.get("kind"),
@@ -606,7 +607,7 @@ def create_app(services: Services | None = None) -> FastAPI:
             files = render.month_files(_results_path(job), month)
             if kind not in render.KINDS or kind not in files:
                 raise HTTPException(404, f"no {kind} output for {ym}")
-            png = render.render_png(files[kind], kind, hidden)
+            png = render.render_png(files[kind], kind, hidden, excluded=render.excluded_codes(job.get("model")))
         except render.RenderError as e:
             raise HTTPException(422, str(e))
         # the page adds ?v=<mtime>, so a rebuilt month gets a new URL and an old one can be cached for good
@@ -622,7 +623,7 @@ def create_app(services: Services | None = None) -> FastAPI:
         geom = shape(stored["geometry"])
         return {"id": poly, "name": stored["name"], "area_m2": geodesic_area_m2(geom)}, geom
 
-    def _stats(path: Ref, poly: str | None = None) -> dict:
+    def _stats(path: Ref, poly: str | None = None, excluded: frozenset[int] = render.EXCLUDED_CODES) -> dict:
         info = None
         try:
             if poly is None:
@@ -634,7 +635,7 @@ def create_app(services: Services | None = None) -> FastAPI:
             raise HTTPException(422, str(e), headers={POLYGON_PROBLEM: "too-small"})
         except classmap.ClassMapError as e:      # one bad map is a 422 for that request only
             raise HTTPException(422, str(e))
-        counts = {c: n for c, n in res["counts"].items() if int(c) not in render.EXCLUDED_CODES}
+        counts = {c: n for c, n in res["counts"].items() if int(c) not in excluded}
         out = {**res, "counts": counts, "total": int(sum(counts.values()))}    # percentages are of what is shown
         if info is not None:       # coverage follows what is shown, so it agrees with the classified area
             out |= {"coverage": out["total"] / res["polygon_pixels"], "polygon": info}
@@ -652,14 +653,15 @@ def create_app(services: Services | None = None) -> FastAPI:
         files = render.month_files(_results_path(job), month)
         if "class" not in files:
             raise HTTPException(404, f"no class map for {ym}")
-        return _stats(files["class"], poly)
+        return _stats(files["class"], poly, render.excluded_codes(job.get("model")))
 
     @app.get("/api/raster/stats")
     def raster_stats(path: str, poly: str | None = None):
         """Pixels per class, nodata and classified total for one class map in the data or runs folders."""
         src = _picker_call(_allowed, path)
         cls, _ = _picker_call(picker.class_and_image, src)
-        return _stats(cls, poly)
+        model, _ = _folder_model(cls)
+        return _stats(cls, poly, render.excluded_codes(model))
 
     # ------------------------------------------------------------------ pixel inspector and file picker
     def _names(legend_rows: list[dict]) -> dict[int, str]:
@@ -682,14 +684,15 @@ def create_app(services: Services | None = None) -> FastAPI:
         except picker.PickerError as e:
             raise HTTPException(e.status, e.message)
 
-    def _pixel(lat: float, lng: float, cls, img, names, year=None, month=None):
+    def _pixel(lat: float, lng: float, cls, img, names, year=None, month=None,
+               excluded=render.EXCLUDED_CODES):
         try:
             refs = [r for r in (cls, img) if r is not None]
             with read_all(refs) as paths:
                 got = iter(paths)
                 lcls = next(got) if cls is not None else None
                 limg = next(got) if img is not None else None
-                return render.inspect(lcls, limg, lat, lng, names, year, month)
+                return render.inspect(lcls, limg, lat, lng, names, year, month, excluded=excluded)
         except render.RenderError as e:
             raise HTTPException(422, str(e))
         except Exception as e:      # an unreadable raster is a 422 for the click, not a 500
@@ -708,7 +711,8 @@ def create_app(services: Services | None = None) -> FastAPI:
         model = job.get("model") or {}
         codes = render.refinement_codes(model) if (job.get("options") or {}).get("refine") else {}
         names = _names(render.legend(model, files.get("class"), codes))
-        return _pixel(lat, lng, files.get("class"), files.get("image"), names, month["year"], month["month"])
+        return _pixel(lat, lng, files.get("class"), files.get("image"), names, month["year"], month["month"],
+                      excluded=render.excluded_codes(model))
 
     def _folder_model(cls: Ref) -> tuple[dict | None, dict]:
         """The model (and refinement codes) of the job folder a class map sits in, if its job.json says."""
@@ -796,10 +800,11 @@ def create_app(services: Services | None = None) -> FastAPI:
             label = f"{render.MONTH_ABBR[ym[1] - 1]} {ym[0]}" if ym else picker._stem(src)
             if ym and counts[ym] > 1:
                 label += f" · {job}"
+            model, _ = _folder_model(cls)
             months.append({"year": ym[0] if ym else None, "month": ym[1] if ym else None,
                            "key": f"m{i}" if len(entries) > 1 else "file", "label": label, "path": _ref_str(src),
                            "job": job, "status": "done", "attention": False, "reason": None, "stats": None,
-                           "has_class": True, "bounds": bounds, "v": _version(cls)})
+                           "has_class": True, "bounds": bounds, "v": _version(cls, model)})
             for row in _folder_legend(cls):
                 legend_rows.setdefault(row["code"], row)
         legend = [legend_rows[c] for c in sorted(legend_rows)]
@@ -816,7 +821,8 @@ def create_app(services: Services | None = None) -> FastAPI:
         if kind not in render.KINDS:
             raise HTTPException(404, f"no {kind} for {src.name}")
         try:
-            png = render.render_png(cls, kind, render.parse_hidden(hide))
+            model, _ = _folder_model(cls)
+            png = render.render_png(cls, kind, render.parse_hidden(hide), excluded=render.excluded_codes(model))
         except render.RenderError as e:
             raise HTTPException(422, str(e))
         return FileResponse(png, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
@@ -835,6 +841,7 @@ def create_app(services: Services | None = None) -> FastAPI:
             model = job.get("model") or {}
             codes = render.refinement_codes(model) if (job.get("options") or {}).get("refine") else {}
             return {"path": files["class"], "model": model.get("id"), "legend": render.legend(model, files["class"], codes),
+                    "excluded": render.excluded_codes(model),
                     "label": f"{render.MONTH_ABBR[month['month'] - 1]} {month['year']}", "job": job["name"],
                     "area": job["name"], "ym": (month["year"], month["month"]), "file": files["class"].name}
         src = _picker_call(_allowed, ref)
@@ -842,12 +849,13 @@ def create_app(services: Services | None = None) -> FastAPI:
         model, _ = _folder_model(cls)
         ym = picker.year_month(src)
         return {"path": cls, "model": (model or {}).get("id"), "legend": _folder_legend(cls),
+                "excluded": render.excluded_codes(model),
                 "label": f"{render.MONTH_ABBR[ym[1] - 1]} {ym[0]}" if ym else picker._stem(src), "job": _job_label(src),
                 "area": picker.area_name(src), "ym": ym, "file": cls.name}
 
-    def _without_excluded(tr: dict) -> dict:
+    def _without_excluded(tr: dict, excluded: frozenset[int]) -> dict:
         """Drop the excluded classes' rows and columns from a transition matrix; their pixels count as left out."""
-        keep = [i for i, c in enumerate(tr["codes"]) if c not in render.EXCLUDED_CODES]
+        keep = [i for i, c in enumerate(tr["codes"]) if c not in excluded]
         matrix = [[tr["matrix"][i][j] for j in keep] for i in keep]
         total = sum(map(sum, matrix))
         return {**tr, "codes": [tr["codes"][i] for i in keep], "matrix": matrix,
@@ -869,7 +877,11 @@ def create_app(services: Services | None = None) -> FastAPI:
         except Exception as e:      # an unreadable map (colour table) is a 422 for this comparison only
             log.warning("compare: %s", e)
             raise HTTPException(422, "could not read one of the class maps")
-        stats = [_stats(x["path"], poly) for x in sides]
+        excluded = sides[0]["excluded"] | sides[1]["excluded"]
+        if sides[0]["excluded"] != sides[1]["excluded"]:
+            for side in sides:
+                side["legend"] = [row for row in side["legend"] if row["code"] not in excluded]
+        stats = [_stats(x["path"], poly, excluded) for x in sides]
         try:
             with read_all([sides[0]["path"], sides[1]["path"]]) as (pa, pb):
                 tr = classmap.transition_matrix(pa, pb, mask=geom)
@@ -878,10 +890,12 @@ def create_app(services: Services | None = None) -> FastAPI:
         except classmap.ClassMapError as e:
             raise HTTPException(422, str(e))
         if tr["available"]:
-            tr = _without_excluded(tr)
+            tr = _without_excluded(tr, excluded)
             tr["top"] = classmap.top_changes(tr["codes"], tr["matrix"])
         side = lambda i: {k: sides[i][k] for k in ("label", "job", "model", "file")} | stats[i]    # noqa: E731
         warns = compare.warnings(sides[0]["model"], sides[1]["model"], sides[0]["legend"], sides[1]["legend"])
+        if sides[0]["excluded"] != sides[1]["excluded"]:
+            warns.append("Classes hidden in either model are excluded from both sides of this comparison.")
         if info is not None:
             warns += compare.coverage_warnings(stats[0], stats[1], sides[0]["label"], sides[1]["label"])
         result = {"transitions": tr, "from": side(0), "to": side(1),
@@ -923,7 +937,7 @@ def create_app(services: Services | None = None) -> FastAPI:
             side = sides[0] if ref == a else sides[1] if ref == b else _compare_side(ref)
             if side["area"] != sides[0]["area"]:
                 raise HTTPException(422, "class maps of different areas cannot be exported together")
-            st = _stats(side["path"], poly)
+            st = _stats(side["path"], poly, side["excluded"] | sides[0]["excluded"] | sides[1]["excluded"])
             names = {r["code"]: r["name"] for r in side["legend"]}
             loaded.append({"label": side["label"], "job": side["job"], "total": st["total"], "nodata": st["nodata"],
                            "ym": side["ym"] or (9999, 99),
@@ -987,7 +1001,8 @@ def create_app(services: Services | None = None) -> FastAPI:
         cls, img = _picker_call(picker.class_and_image, src)
         names = _names(_folder_legend(cls))
         ym = picker.year_month(src)
-        return _pixel(lat, lng, cls, img, names, *(ym or (None, None)))
+        model, _ = _folder_model(cls)
+        return _pixel(lat, lng, cls, img, names, *(ym or (None, None)), excluded=render.excluded_codes(model))
 
     @app.get("/")
     def index():
