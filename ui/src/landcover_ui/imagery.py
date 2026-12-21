@@ -40,7 +40,7 @@ def source(cls: Ref, requested: str, anchor: str, job: dict | None) -> tuple[Ref
     """Return a georeferenced preview (or legacy composite) plus its provenance label."""
     stem = cls.name.removesuffix(cls.suffix)
     if requested == anchor and stem.endswith("_class"):
-        stem = stem.removesuffix("_class")
+        stem = stem.removesuffix("_class").removesuffix("_urban")   # the urban greenery cleanup shares the preview
         for suffix, label in ((PREVIEW_SUFFIX, "saved"), (cls.suffix, "legacy")):
             ref = _sibling(cls, f"{stem}{suffix}")
             if ref.exists():

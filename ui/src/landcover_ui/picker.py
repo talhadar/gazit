@@ -193,6 +193,8 @@ def class_and_image(path: "Ref | Path") -> tuple[Ref, Ref | None]:
         raise PickerError(422, f"{ref.name} is not a class map")
     stem = _stem(ref)
     base = stem[:-6] if stem.endswith("_class") else None
+    if base and base.endswith("_urban"):     # an urban greenery cleanup shares the plain map's quality raster
+        base = base[:-6]
     for suffix in ("_quality", ""):
         other = ref.sibling(base + suffix + ref.suffix) if base else None
         if other is not None and other.exists() and classify(other) == "image":

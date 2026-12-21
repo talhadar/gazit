@@ -28,6 +28,7 @@ from rasterio.windows import Window
 from shapely.geometry.base import BaseGeometry
 
 from . import classmap_store
+from . import urban_greenery as urban
 from .aoi import GridTile, target_epsg
 from .composite_core import QUALITY_NODATA
 from .imagery import PREVIEW_SUFFIX, write_preview
@@ -83,6 +84,7 @@ class ClassifiedMonth:
     stats: dict
     class_manifest: Path | None = None
     reused: bool = False  # copied from the class map store instead of classified
+    urban_class_map: Path | None = None  # the urban greenery cleanup of class_map, when requested
 
 
 def v2_predictor(model_run: "str | Path", v2_config: Path, *, refine_run: "str | Path | None" = None,
@@ -181,11 +183,12 @@ def _write_quality(path: Path, day: np.ndarray, quality: np.ndarray, transform, 
     tmp.replace(path)
 
 
-def crop_to_polygon(aoi: BaseGeometry, image: Path, class_map: Path, out_quality: Path, out_class: Path, *,
+def crop_to_polygon(aoi: BaseGeometry, image: Path, class_map: Path, out_quality: Path | None, out_class: Path, *,
                     buffer_px: int = PREDICT_BUFFER_PX) -> tuple[int, int]:
     """Cut the buffer off ``image`` and ``class_map`` (both on the buffered grid) and blank everything outside
     the polygon: the class nodata in the class map; day 0 and quality ``QUALITY_NODATA`` in the 2-band quality
-    raster (acquisition day, quality) that replaces the full image. Returns the (height, width) of the outputs."""
+    raster (acquisition day, quality) that replaces the full image. ``out_quality=None`` writes the class map
+    only. Returns the (height, width) of the outputs."""
     epsg = target_epsg(aoi)
     poly = project_geometry(aoi, 4326, epsg)
     transform, height, width = target_grid(poly)
@@ -220,7 +223,8 @@ def crop_to_polygon(aoi: BaseGeometry, image: Path, class_map: Path, out_quality
                        compress="deflate")
     classes[~inside] = int(nodata)
 
-    _write_quality(out_quality, day, quality, out_tr, crs)
+    if out_quality is not None:
+        _write_quality(out_quality, day, quality, out_tr, crs)
     _write_class_cog(out_class, classes, profile, colormap)
     return height, width
 
@@ -230,7 +234,8 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
                    buffer_px: int = PREDICT_BUFFER_PX, model_run: "str | Path | None" = None,
                    refine_run: "str | Path | None" = None, reuse: bool = True,
                    publish: bool = True, lag_months: "list[tuple[int, int]] | None" = None,
-                   yearly_months: "list[tuple[int, int]] | None" = None) -> ClassifiedMonth:
+                   yearly_months: "list[tuple[int, int]] | None" = None,
+                   urban_greenery: bool = False) -> ClassifiedMonth:
     """Mosaic (buffered, unmasked), predict, then crop both outputs to the polygon.
 
     Writes the quality raster, class map, Sentinel preview and stats into ``out_dir``;
@@ -247,21 +252,34 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
 
     ``yearly_months`` is the calendar-ordered rolling window from ``predict.window_months``. Every selected
     tile-month must exist; results use the same run-keyed store as other models.
+
+    ``urban_greenery`` (yearly only) also writes ``<stem>_urban_class.tif``: the class map with urban greenery
+    relabelled ``other`` (see ``landcover.urban_greenery``); the plain class map is unchanged. The rule sees the
+    polygon plus ``urban_greenery.CONTEXT_PX`` of surroundings, and such months use their own store variant.
     """
     out_dir = Path(out_dir)
     stem = f"{name}_{year}{month:02d}"
-    entry = (classmap_store.entry_ref(aoi, model_run, refine_run, CLASSMAP_VERSION)
+    if urban_greenery:
+        if yearly_months is None:
+            raise ClassifyError("the urban greenery cleanup needs a yearly model")
+        buffer_px = max(buffer_px, urban.CONTEXT_PX)
+    entry = (classmap_store.entry_ref(aoi, model_run, refine_run, CLASSMAP_VERSION,
+                                      urban.VARIANT if urban_greenery else None)
              if model_run is not None else None)
     if entry is not None and reuse and classmap_store.is_complete(entry, year, month):
         try:
             copied = {p.name: p for p in classmap_store.copy_entry(entry, year, month, out_dir, name)}
+            urban_map = copied.get(f"{stem}{urban.CLASS_SUFFIX}")
+            if urban_greenery and urban_map is None:
+                raise FileNotFoundError(f"{entry}: the urban greenery class map is missing")
         except FileNotFoundError as e:     # stats without its rasters (purged by hand): treat as a miss
             log.warning("%s: ignoring damaged store entry (%s)", stem, e)
         else:
             stats_path = copied[f"{stem}.stats.json"]
             log.info("%s: reused class map from %s", stem, entry)
             return ClassifiedMonth(copied[f"{stem}_quality.tif"], copied[f"{stem}_class.tif"], stats_path,
-                                   json.loads(stats_path.read_text()), copied.get(f"{stem}_class.json"), reused=True)
+                                   json.loads(stats_path.read_text()), copied.get(f"{stem}_class.json"), reused=True,
+                                   urban_class_map=urban_map if urban_greenery else None)
     if yearly_months is not None:
         from .predict import window_months
         from .storage import as_ref
@@ -277,7 +295,7 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
     work = Path(tempfile.mkdtemp(prefix=f"{stem}-", dir=work_root))
     try:
         return _classify_uncached(aoi, tiles, year, month, out_dir, name, predictor, composite_for,
-                                  buffer_px, lag_months, yearly_months, entry, publish, work, stem)
+                                  buffer_px, lag_months, yearly_months, entry, publish, work, stem, urban_greenery)
     finally:
         shutil.rmtree(work, ignore_errors=True)
         if not root_existed and work_root.exists() and not any(work_root.iterdir()):
@@ -285,7 +303,7 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
 
 
 def _classify_uncached(aoi, tiles, year, month, out_dir, name, predictor, composite_for, buffer_px,
-                       lag_months, yearly_months, entry, publish, work, stem):
+                       lag_months, yearly_months, entry, publish, work, stem, urban_greenery=False):
     buffered = mosaic_month(aoi, tiles, year, month, work / f"{stem}.tif", mask=False, buffer_px=buffer_px,
                             composite_for=composite_for)
     lag_images = []
@@ -311,21 +329,42 @@ def _classify_uncached(aoi, tiles, year, month, out_dir, name, predictor, compos
 
     final_quality, final_class = out_dir / f"{stem}_quality.tif", out_dir / f"{stem}_class.tif"
     staged_quality, staged_class = work / final_quality.name, work / final_class.name
+    src_manifest = pred.with_name(pred.name.replace("_class.tif", ".json"))
+    meta = json.loads(src_manifest.read_text()) if src_manifest.exists() and src_manifest != pred else None
+    cleaned = None
+    if urban_greenery:      # before cropping: the predictor's buffered map may sit where the cropped one goes
+        cleaned = work / f"{stem}_urban_buffered_class.tif"
+        _clean_urban_greenery(pred, images, cleaned, (meta or {}).get("classes"))
     h, w = crop_to_polygon(aoi, buffered.image, pred, staged_quality, staged_class, buffer_px=buffer_px)
     final_preview = out_dir / f"{stem}{PREVIEW_SUFFIX}"
     staged_preview = work / final_preview.name
     write_preview(buffered.image, staged_preview, aoi=aoi, window=Window(buffer_px, buffer_px, w, h))
+    final_urban = staged_urban = None
+    relabelled = 0
+    if cleaned is not None:
+        final_urban = out_dir / f"{stem}{urban.CLASS_SUFFIX}"
+        staged_urban = work / final_urban.name
+        crop_to_polygon(aoi, buffered.image, cleaned, None, staged_urban, buffer_px=buffer_px)
+        with rasterio.open(staged_class) as a, rasterio.open(staged_urban) as b:
+            relabelled = int(np.count_nonzero(a.read(1) != b.read(1)))
     staged_quality.replace(final_quality)
     staged_class.replace(final_class)
     staged_preview.replace(final_preview)
+    extra: list[Path] = []
+    if staged_urban is not None:
+        staged_urban.replace(final_urban)
+        extra.append(final_urban)
 
     manifest = None
-    src_manifest = pred.with_name(pred.name.replace("_class.tif", ".json"))
-    if src_manifest.exists() and src_manifest != pred:  # refined runs describe their extra classes here
-        meta = json.loads(src_manifest.read_text())
+    if meta is not None:  # refined and yearly runs describe their classes here
         meta.update(class_map=final_class.name, quality=final_quality.name, window=None)
         manifest = final_class.with_suffix(".json")
         manifest.write_text(json.dumps(meta, indent=2))
+        if final_urban is not None:
+            urban_manifest = final_urban.with_suffix(".json")
+            urban_manifest.write_text(json.dumps(dict(meta, class_map=final_urban.name, urban_greenery=dict(
+                urban.settings(), relabelled_px=relabelled)), indent=2))
+            extra.append(urban_manifest)
 
     stats: dict[str, Any] = dict(buffered.stats, width=w, height=h, buffer_px=0, masked=True, classified=True)
     if lag_months:
@@ -333,11 +372,37 @@ def _classify_uncached(aoi, tiles, year, month, out_dir, name, predictor, compos
     if yearly_months is not None:
         stats["model_kind"] = "yearly"
         stats["window_months"] = [f"{y}{m:02d}" for y, m in yearly_months]
+    if final_urban is not None:
+        stats["urban_greenery"] = dict(urban.settings(), relabelled_px=relabelled)
     stats_path = out_dir / f"{stem}.stats.json"
     stats_path.write_text(json.dumps(stats, indent=1))
     if entry is not None and publish:
         classmap_store.publish(entry, aoi, year, month,
-                               [final_quality, final_class, final_preview, stats_path] + ([manifest] if manifest else []))
+                               [final_quality, final_class, final_preview, stats_path]
+                               + ([manifest] if manifest else []) + extra)
         log.info("%s: published to %s", stem, entry)
     log.info("%s: classified, %d x %d px", stem, w, h)
-    return ClassifiedMonth(final_quality, final_class, stats_path, stats, manifest)
+    if final_urban is not None:
+        log.info("%s: urban greenery: %d agricultural px relabelled other", stem, relabelled)
+    return ClassifiedMonth(final_quality, final_class, stats_path, stats, manifest, urban_class_map=final_urban)
+
+
+def _clean_urban_greenery(class_map: Path, images: list[Path], out: Path, names: dict | None) -> None:
+    """Write ``class_map`` (buffered grid) with urban greenery relabelled, using the 12 aligned window images."""
+    if not names:
+        raise ClassifyError("the urban greenery cleanup needs the model's class names")
+    try:
+        codes = urban.codes_from_names(names)
+        with rasterio.open(class_map) as src:
+            classes, pixel_m = src.read(1), abs(src.transform.a)
+            profile = dict(driver="GTiff", dtype=src.dtypes[0], height=src.height, width=src.width, crs=src.crs,
+                           transform=src.transform, nodata=src.nodata, tiled=True, blockxsize=512,
+                           blockysize=512, compress="deflate")
+            try:
+                colormap = src.colormap(1)
+            except ValueError:
+                colormap = None
+        cleaned, _ = urban.clean(classes, images, codes, pixel_m)
+    except ValueError as e:
+        raise ClassifyError(f"urban greenery: {e}") from e
+    _write_class_cog(out, cleaned, profile, colormap)

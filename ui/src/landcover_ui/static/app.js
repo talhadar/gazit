@@ -384,7 +384,7 @@
     const seq = ++state.planSeq;
     const body = { aoi: state.aoi, start: startValue(), end: endValue(), every_months: everyMonths(),
       name: $("in-name").value.trim() || null,
-      model: chosenModel ? chosenModel.id : null };
+      model: chosenModel ? chosenModel.id : null, urban_greenery: urbanChosen() };
     let plan;
     try {
       plan = await postJSON("/api/plan", body);
@@ -525,6 +525,7 @@
         aoi: state.aoi, start: startValue(), end: endValue(), every_months: everyMonths(),
         name: $("in-name").value.trim() || null, model: chosenModel ? chosenModel.id : null,
         profile: $("in-profile").value || null, confirmed: $("in-confirm").checked,
+        urban_greenery: urbanChosen(),
       });
       toast(`Queued ${job.name}${job.queue_position ? ` · position ${job.queue_position}` : ""}`);
       showTab("jobs");
@@ -571,7 +572,11 @@
     $("model-info").textContent = m ? `accuracy ${fmtPct(m.accuracy)}` : "";
     const r = m && m.refinement;
     $("refine-info").textContent = !m ? "" : r ? `refined with ${r.id} (experimental)` : "no refinement available";
+    $("urban-pick").hidden = !(m && m.kind === "yearly");
   }
+  // the urban greenery cleanup is a yearly-model option; a hidden box never applies
+  const urbanChosen = () => !!chosenModel && chosenModel.kind === "yearly" && $("in-urban").checked;
+  $("in-urban").addEventListener("change", schedulePlan);      // reuse depends on it
 
   async function loadModels() {
     let failed = false;
@@ -660,6 +665,14 @@
   }
 
   const hasResult = (m) => (m.status === "done" || m.status === "partial") && m.outputs && m.outputs.class_map;
+  // the cleaned maps sit next to the class maps; the file viewer opens at most MAX_VIEWER_MAPS at once (the latest)
+  const MAX_VIEWER_MAPS = 120;
+  function urbanPaths(j) {
+    if (!j.output_dir) return [];
+    const dir = j.output_dir.replace(/\/+$/, "");
+    return (j.months || []).filter((m) => hasResult(m) && m.outputs.urban_class_map)
+      .map((m) => `${dir}/${m.outputs.urban_class_map}`).slice(-MAX_VIEWER_MAPS);
+  }
 
   function buildJob(j) {
     const li = el("li", "job");
@@ -678,17 +691,20 @@
     const cancel = el("button", "btn btn-danger", "Cancel"); cancel.type = "button";
     const resume = el("button", "btn", "Resume"); resume.type = "button";
     const view = el("button", "btn btn-view", "View results"); view.type = "button"; view.hidden = true;
+    const viewUrban = el("button", "btn", "View cleaned map"); viewUrban.type = "button"; viewUrban.hidden = true;
+    viewUrban.title = "Open the maps with urban greenery treated as landscape";
     const analyse = el("button", "btn btn-analyse", "Analyse"); analyse.type = "button"; analyse.hidden = true;
     analyse.title = "Open this job's area in the Statistics tab with its finished months ticked";
-    actions.append(view, analyse, cancel, resume);
+    actions.append(view, viewUrban, analyse, cancel, resume);
     const rows = el("ul", "mrows");
     const head = el("div", "log-head"); head.append(el("span", "", "Log"), el("span", "live"));
     const log = el("pre", "logbox"); log.tabIndex = 0;
     body.append(pathRow, actions, rows, head, log);
     details.append(sum, body);
     li.appendChild(details);
-    const v = { li, details, outdir, pathRow, copy, reveal, log, offset: 0, timer: null, data: j, cancel, resume, rows, head, view, analyse };
+    const v = { li, details, outdir, pathRow, copy, reveal, log, offset: 0, timer: null, data: j, cancel, resume, rows, head, view, viewUrban, analyse };
     view.addEventListener("click", () => openViewer(v.data.id));
+    viewUrban.addEventListener("click", () => { const p = urbanPaths(v.data); if (p.length) openViewer(null, undefined, p); });
     analyse.addEventListener("click", () => analyseJob(v.data));
     copy.addEventListener("click", () => copyPath(v));
     reveal.addEventListener("click", () => revealFolder(v));
@@ -754,6 +770,7 @@
     const done = months.filter((m) => m.status === "done" || m.status === "partial").length;
     const attn = months.filter((m) => m.attention).length;
     const meta = [j.every_months ? cadenceSummary(j, months) : `${done}/${months.length} months`, j.model ? j.model.id : "no model", (j.options && j.options.refine) ? "refined" : null,
+      (j.options && j.options.urban_greenery) ? "urban greenery \u2192 other" : null,
       j.months_mode === "endpoints" ? "start & end" : null, attn ? `${attn} need attention` : null, jobAge(j.created) + q].filter(Boolean);
     v.li.querySelector(".job-meta").replaceChildren(...meta.map((t) => el("span", "", t)));
     v.outdir.textContent = j.output_dir ? `Results: ${j.output_dir}` + (j.output_exists === false ? " — folder not found" : "") : "";
@@ -773,6 +790,7 @@
       return i;
     }));
     v.view.hidden = !months.some(hasResult);
+    v.viewUrban.hidden = !urbanPaths(j).length;
     v.analyse.hidden = !(j.status === "done" && months.some(hasResult));
     v.cancel.hidden = !ACTIVE.has(j.status);
     v.resume.hidden = !["interrupted", "failed", "cancelled"].includes(j.status);

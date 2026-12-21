@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from rasterio.errors import RasterioError
 from shapely.geometry import mapping, shape
 
-from landcover import classmap_store
+from landcover import classmap_store, urban_greenery
 from landcover.classify_month import CLASSMAP_VERSION
 from landcover.storage import Ref, read_all
 from landcover.aoi import (GRID_PATH, AoiError, build_plan, check_every_months, geodesic_area_m2, parse_aoi,
@@ -243,17 +243,18 @@ def create_app(services: Services | None = None) -> FastAPI:
         yearly = (found or {}).get("kind") == "yearly"
         offsets = list(range(1, 12)) if yearly else (found or {}).get("lag_offsets") or None
         p = build_plan(aoi, end, every, start=start, name=body.get("name") or None, lag_offsets=offsets)
-        p = _mark_reused(p, aoi, found)
+        p = _mark_reused(p, aoi, found, urban=yearly and bool(body.get("urban_greenery")))
         if yearly:
             p["model_kind"] = "yearly"
             p["summary_text"] = p["summary_text"].replace("lag composites", "additional window composites")
         return p
 
-    def _mark_reused(p: dict, aoi, found: dict | None) -> dict:
+    def _mark_reused(p: dict, aoi, found: dict | None, urban: bool = False) -> dict:
         """Mark the past months the class map store already holds for this polygon and the latest model.
 
         Their composites leave ``to_build`` (and ``cached``) and show as ``reused``. The plan is a preview: the job
         runner decides again, month by month, when it runs. No model or an unreadable store means nothing is reused.
+        With ``urban`` only months stored with the urban greenery cleanup count.
         """
         summary = p["summary"]
         past = [m for m in p["months"] if not m["future"]]
@@ -262,7 +263,8 @@ def create_app(services: Services | None = None) -> FastAPI:
         if found:
             refine = None if found.get("kind") == "yearly" else (found["refinement"] or {}).get("run")
             try:
-                entry = classmap_store.entry_ref(aoi.geometry, found["run"], refine, CLASSMAP_VERSION)
+                entry = classmap_store.entry_ref(aoi.geometry, found["run"], refine, CLASSMAP_VERSION,
+                                                 urban_greenery.VARIANT if urban else None)
             except Exception as e:      # reuse is an optimisation: a broken store never blocks planning
                 log.warning("class map store unavailable for the plan: %s", e)
         reused = set()
@@ -455,6 +457,9 @@ def create_app(services: Services | None = None) -> FastAPI:
             raise HTTPException(422, "No trained model found")
         refinement = found["refinement"]
         refine = bool(refinement) and found.get("kind") != "yearly"
+        urban = bool(body.get("urban_greenery"))
+        if urban and found.get("kind") != "yearly":
+            raise HTTPException(422, "treating urban greenery as landscape needs a yearly model")
         model = {"id": found["id"], "run": found["run"], "config": str(model_config()),
                  "classes": found["classes"]}
         if found.get("kind") == "yearly":
@@ -492,7 +497,7 @@ def create_app(services: Services | None = None) -> FastAPI:
             out_parent = None           # the displayed default location, submitted as typed: same as leaving it out
         try:
             job = s.queue.submit(aoi.geojson(), plan, name=plan["name"] or "area", config=pipeline_config(),
-                                 model=model, profile=profile, options={"refine": refine, "keep_composites": bool(body["keep_composites"]) if "keep_composites" in body else keep_composites_default()},
+                                 model=model, profile=profile, options={"refine": refine, "keep_composites": bool(body["keep_composites"]) if "keep_composites" in body else keep_composites_default(), "urban_greenery": urban},
                                  output_parent=out_parent)
         except JobError as e:
             raise HTTPException(422, str(e))

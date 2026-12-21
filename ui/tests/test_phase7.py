@@ -69,6 +69,8 @@ class FakeSteps:
                 {"pct_clean": 70, "pct_fallback": 25, "pct_nodata": 5, "pixels_in_polygon": 10}))
             (out / f"{stem}.tif").write_bytes(b"x")
             (out / f"{stem}_class.tif").write_bytes(b"x")
+            if "--urban-greenery" in args:
+                (out / f"{stem}_urban_class.tif").write_bytes(b"x")
         return 0
 
 

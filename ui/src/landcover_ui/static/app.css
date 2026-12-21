@@ -171,6 +171,7 @@ p.notes.err { background: color-mix(in srgb, var(--err) 13%, transparent); box-s
 .confirm { margin-top: 14px; padding: 12px 14px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .check { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; font-size: 13px; }
 .check input { margin-top: 3px; accent-color: var(--accent); width: 16px; height: 16px; }
+#urban-pick { margin: 2px 0 14px; }
 .foot { padding-top: 12px; color: var(--ink-2); display: flex; justify-content: space-between; align-items: center; }
 .foot #conn::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: var(--tile); box-shadow: 0 0 8px var(--tile); vertical-align: 1px; }
 .foot .bad { color: var(--err); }
