@@ -5,18 +5,22 @@ polygon centroid at 10 m. Per pixel the best tile wins (clean > fallback > nodat
 target zone, then to the first tile alphabetically) and all bands come from that one tile. Tiles in the target
 zone are copied without resampling; tiles from other zones are warped onto the target grid (bilinear for
 reflectance, nearest for day and quality). Pixels outside the polygon are masked (reflectance and day 0, quality 2).
+Composites on S3 are read in place for areas up to ``IN_PLACE_MAX_PX`` (only the tiles' area is fetched), unless an
+up-to-date copy is already cached; larger areas download whole composites into the cache.
 """
 from __future__ import annotations
 
 import json
 import logging
 import math
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import rasterio
 from pyproj import Transformer
+from rasterio.errors import RasterioIOError
 from rasterio.features import rasterize
 from rasterio.transform import Affine
 from rasterio.warp import Resampling, reproject, transform_bounds
@@ -28,13 +32,17 @@ from .aoi import GridTile, RESOLUTION_M, target_epsg
 from .composite_core import QUALITY_CLEAN, QUALITY_FALLBACK, QUALITY_NODATA
 from .composite_io import BAND_NAMES, _write_cog
 from .paths import composite_path, composite_stats_path
-from .storage import as_ref, read_all
+from .storage import as_ref
+from .storage.remote import window_sources
 
 log = logging.getLogger("landcover.mosaic")
 
 N_BANDS = len(BAND_NAMES)
 _UNCOVERED = QUALITY_NODATA + 1  # sentinel: no tile covers the pixel (ends up as nodata)
 _ALIGN_TOL = 1e-6
+# Up to this many target pixels (40 x 40 km at 10 m) composites on S3 are read in place, fetching only the area;
+# larger areas download whole composites, which is faster once most of a tile is needed.
+IN_PLACE_MAX_PX = 4000 * 4000
 
 
 class MosaicError(ValueError):
@@ -136,10 +144,10 @@ def _overlaps(win: Window, ds) -> bool:
         and win.row_off + win.height > 0
 
 
-def merge_tiles(sources: list[tuple[str, Path]], target: int, transform: Affine, height: int, width: int
+def merge_tiles(sources: list[tuple[str, "Path | str"]], target: int, transform: Affine, height: int, width: int
                 ) -> tuple[np.ndarray, dict[str, int]]:
-    """Per-pixel best-tile merge. ``sources`` are (tile name, composite path); returns the (7, H, W) int16
-    stack and the number of pixels won by each tile. Tiles in the target zone take part first."""
+    """Per-pixel best-tile merge. ``sources`` are (tile name, composite path or GDAL ``/vsis3/`` path); returns the
+    (7, H, W) int16 stack and the number of pixels won by each tile. Tiles in the target zone take part first."""
     stack = np.zeros((N_BANDS, height, width), dtype=np.int16)
     best = np.full((height, width), _UNCOVERED, dtype=np.uint8)
     won: dict[str, int] = {}
@@ -216,8 +224,23 @@ def mosaic_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: int
     for name, _ in missing:
         log.warning("%s %d-%02d: composite not cached, skipped", name, year, month)
 
-    with read_all([r for _, r in present]) as local:
-        stack, won = merge_tiles([(n, p) for (n, _), p in zip(present, local)], target, transform, height, width)
+    names, refs = [n for n, _ in present], [r for _, r in present]
+    in_place = height * width <= IN_PLACE_MAX_PX
+    t0 = time.monotonic()
+    try:
+        with window_sources(refs, in_place) as srcs:
+            stack, won = merge_tiles(list(zip(names, srcs)), target, transform, height, width)
+            n_remote = sum(isinstance(s, str) for s in srcs)
+    except RasterioIOError as e:
+        if not in_place:
+            raise
+        log.warning("reading the area from S3 in place failed (%s); downloading the whole composites", e)
+        with window_sources(refs, False) as srcs:
+            stack, won = merge_tiles(list(zip(names, srcs)), target, transform, height, width)
+        n_remote = 0
+    if n_remote:
+        log.info("%s: read %d x %d px from %d composite(s) on S3 in %.1f s", Path(out_path).name, width, height,
+                 n_remote, time.monotonic() - t0)
     inside = polygon_mask(poly, transform, height, width)
     # With a buffer, the margin around the polygon is real imagery; stats still count the polygon only.
     stats = quality_stats(stack[-1], inside)

@@ -105,8 +105,11 @@ class Cache:
         return info
 
     # -- entries ------------------------------------------------------------------------
+    def _entry_dir(self, uri: str) -> Path:
+        return self.root / hashlib.sha1(uri.encode()).hexdigest()[:24]
+
     def _entry(self, uri: str, key: str) -> _Entry:
-        d = self.root / hashlib.sha1(uri.encode()).hexdigest()[:24]
+        d = self._entry_dir(uri)
         d.mkdir(parents=True, exist_ok=True)
         return _Entry(d, key.rsplit("/", 1)[-1] or "object")
 
@@ -126,6 +129,18 @@ class Cache:
         os.replace(tmp, e.meta)
 
     # -- public -------------------------------------------------------------------------
+    def has_fresh(self, backend: Any, key: str) -> bool:
+        """An up-to-date copy is already cached, so ``ensure`` would not download anything."""
+        uri = backend.uri(key)
+        d = self._entry_dir(uri)
+        if not d.is_dir():
+            return False
+        try:
+            info = self._head(backend, key, uri)
+        except FileNotFoundError:
+            return False
+        return self._fresh(_Entry(d, key.rsplit("/", 1)[-1] or "object"), info)
+
     def ensure(self, backend: Any, key: str) -> Path:
         """Local path of an up-to-date copy of the object (downloaded if missing or changed)."""
         uri = backend.uri(key)

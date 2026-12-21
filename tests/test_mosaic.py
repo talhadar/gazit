@@ -287,6 +287,44 @@ def test_unaligned_tile_is_rejected(tmp_path):
         run(tmp_path, {"A": p}, tiles=("A",))
 
 
+# ---- reading composites in place ---------------------------------------------------------------
+
+@pytest.fixture
+def sources_spy(monkeypatch, tmp_path):
+    """``window_sources`` whose in-place sources cannot be opened (like a failed S3 read); records ``in_place``."""
+    import landcover.mosaic as M
+    from contextlib import contextmanager
+    real, calls = M.window_sources, []
+
+    @contextmanager
+    def spy(refs, in_place):
+        calls.append(in_place)
+        if in_place:
+            yield [str(tmp_path / "unreadable" / f"{i}.tif") for i, _ in enumerate(refs)]
+        else:
+            with real(refs, False) as srcs:
+                yield srcs
+    monkeypatch.setattr(M, "window_sources", spy)
+    return calls
+
+
+def test_failed_in_place_read_falls_back_to_whole_composites(two_tiles, sources_spy, caplog):
+    tmp, paths, *_ = two_tiles
+    with caplog.at_level("WARNING", logger="landcover.mosaic"):
+        res = run(tmp, paths)
+    assert sources_spy == [True, False]
+    assert "downloading the whole composites" in caplog.text
+    assert read(res)[0].shape == (7, H, W)
+
+
+def test_large_areas_download_whole_composites(two_tiles, sources_spy, monkeypatch):
+    import landcover.mosaic as M
+    monkeypatch.setattr(M, "IN_PLACE_MAX_PX", H * W - 1)
+    tmp, paths, *_ = two_tiles
+    run(tmp, paths)
+    assert sources_spy == [False]
+
+
 # ---- --download --------------------------------------------------------------------------------
 
 def test_download_only_requests_missing_tile_months():
