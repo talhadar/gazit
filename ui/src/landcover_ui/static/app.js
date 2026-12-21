@@ -336,26 +336,29 @@
     $("name-safe").textContent = raw.trim() ? (s ? `folder: ${s}` : "no usable characters") : "";
   }
   $("in-name").addEventListener("input", () => { updateNamePreview(); schedulePlan(); });
-  // End month: year 2020..now, month Jan..Dec (months after today disabled); default is the current month.
+  // Start and end month: year 2020..now, month Jan..Dec (months after today disabled). The start defaults to
+  // January 2020 (the server's default first month), the end to the current month.
   const FIRST_YEAR = 2020;
   const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const now = new Date(), nowY = now.getFullYear(), nowM = now.getMonth() + 1;
-  const endYear = $("in-end-year"), endMonth = $("in-end-month");
-  for (let y = FIRST_YEAR; y <= nowY; y++) endYear.append(new Option(String(y), String(y)));
-  MONTH_NAMES.forEach((n, i) => endMonth.append(new Option(n, String(i + 1))));
-  function syncMonthOptions() {
-    const cur = Number(endYear.value) === nowY;
-    for (const o of endMonth.options) o.disabled = cur && Number(o.value) > nowM;
-    if (endMonth.selectedOptions[0] && endMonth.selectedOptions[0].disabled) endMonth.value = String(nowM);
+  function monthPicker(yearSel, monthSel, y, m) {
+    for (let yy = FIRST_YEAR; yy <= nowY; yy++) yearSel.append(new Option(String(yy), String(yy)));
+    MONTH_NAMES.forEach((n, i) => monthSel.append(new Option(n, String(i + 1))));
+    const sync = () => {
+      const cur = Number(yearSel.value) === nowY;
+      for (const o of monthSel.options) o.disabled = cur && Number(o.value) > nowM;
+      if (monthSel.selectedOptions[0] && monthSel.selectedOptions[0].disabled) monthSel.value = String(nowM);
+    };
+    yearSel.value = String(y);
+    monthSel.value = String(m);
+    sync();
+    yearSel.addEventListener("change", () => { sync(); schedulePlan(); });
+    monthSel.addEventListener("change", schedulePlan);
+    return () => `${yearSel.value}-${String(monthSel.value).padStart(2, "0")}`;
   }
-  {
-    endYear.value = String(Math.max(FIRST_YEAR, nowY));              // current calendar month
-    endMonth.value = String(nowM);
-    syncMonthOptions();
-  }
-  endYear.addEventListener("change", () => { syncMonthOptions(); schedulePlan(); });
-  endMonth.addEventListener("change", schedulePlan);
-  const endValue = () => `${endYear.value}-${String(endMonth.value).padStart(2, "0")}`;
+  const startValue = monthPicker($("in-start-year"), $("in-start-month"), FIRST_YEAR, 1);
+  const endValue = monthPicker($("in-end-year"), $("in-end-month"), Math.max(FIRST_YEAR, nowY), nowM);
+  const periodError = () => startValue() > endValue() ? "The start month is after the end month." : null;
   function everyMonths() {
     const r = document.querySelector('input[name="cadence"]:checked');
     return r ? Number(r.value) : 12;
@@ -370,6 +373,8 @@
     updateStart();
     clearTimeout(planTimer);
     if (!state.aoi) { renderPlan(null); return; }
+    const bad = periodError();
+    if (bad) { showError("date-error", bad); renderPlan(null, { keepError: true }); return; }
     $("plan-block").classList.add("stale");
     $("plan-busy").hidden = false;
     planTimer = setTimeout(fetchPlan, PLAN_DEBOUNCE_MS);
@@ -377,7 +382,8 @@
 
   async function fetchPlan() {
     const seq = ++state.planSeq;
-    const body = { aoi: state.aoi, end: endValue(), every_months: everyMonths(), name: $("in-name").value.trim() || null,
+    const body = { aoi: state.aoi, start: startValue(), end: endValue(), every_months: everyMonths(),
+      name: $("in-name").value.trim() || null,
       model: chosenModel ? chosenModel.id : null };
     let plan;
     try {
@@ -516,7 +522,7 @@
     btn.disabled = true;
     try {
       const job = await postJSON("/api/jobs", {
-        aoi: state.aoi, end: endValue(), every_months: everyMonths(),
+        aoi: state.aoi, start: startValue(), end: endValue(), every_months: everyMonths(),
         name: $("in-name").value.trim() || null, model: chosenModel ? chosenModel.id : null,
         profile: $("in-profile").value || null, confirmed: $("in-confirm").checked,
       });

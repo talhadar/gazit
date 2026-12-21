@@ -70,6 +70,8 @@
     <section class="block" style="--i:1">
       <h2><span class="num">02</span> Period</h2>
       <div class="dates">
+        <label class="field"><span>Start year</span><select id="in-start-year"></select></label>
+        <label class="field"><span>Start month</span><select id="in-start-month"></select></label>
         <label class="field"><span>End year</span><select id="in-end-year"></select></label>
         <label class="field"><span>End month</span><select id="in-end-month"></select></label>
       </div>
@@ -78,7 +80,7 @@
         <label><input type="radio" name="cadence" value="6"><span>Every 6 months</span></label>
         <label><input type="radio" name="cadence" value="12" checked><span>Yearly</span></label>
       </div>
-      <p class="hint" id="dates-hint">Months are built from January 2020. The end month is a cutoff: it is built only if it falls on the schedule (Monthly: every month; Every 6 months: January and July; Yearly: January).</p>
+      <p class="hint" id="dates-hint">The first month built is the start month, then every 1, 6 or 12 months after it. The end month is a cutoff: it is built only if it falls on that schedule.</p>
       <p id="date-error" class="notes err" role="alert" hidden></p>
       <div id="months" class="months" aria-label="Months in the plan"></div>
     </section>

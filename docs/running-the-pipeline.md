@@ -281,8 +281,9 @@ Select a yearly model in **Model & access**, draw or upload an area, and choose 
 month is the end of a rolling 12-month window: for March 2022 the inputs are April 2021 through March 2022. This
 produces a separate 12-month classification for each selected end month; it is not a classification of that month
 alone. Months are supplied to the v1 feature calculation in calendar-month order, as in the tile predictor.
-The UI schedule starts in January 2020; its **Yearly** cadence selects January end months, so a January 2022
-result covers February 2021 through January 2022, not the 2022 calendar year.
+The UI schedule starts at the chosen start month (default January 2020) and steps by the cadence, so with **Yearly**
+and the default start each end month is a January, and a January 2022 result covers February 2021 through January
+2022, not the 2022 calendar year. For calendar-year results, start in December: December 2021, December 2022, ...
 
 The plan lists all required tile-month composites, including overlapping windows only once. The existing CDSE
 credentials and local or configured artifact storage are used. A yearly job needs all twelve composites for every
