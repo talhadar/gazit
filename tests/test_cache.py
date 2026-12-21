@@ -58,6 +58,24 @@ def test_missing_object_raises(s3, tmp_path):
         cache.ensure(be, "nope")
 
 
+def test_large_downloads_log_start_progress_and_end(s3, tmp_path, monkeypatch, caplog):
+    from landcover.storage import backends
+    monkeypatch.setattr(backends, "LOG_DOWNLOADS_FROM_BYTES", 1000)
+    monkeypatch.setattr(backends, "PROGRESS_STEP_PCT", 25)
+    client, _ = s3
+    be, cache = mk(client, tmp_path)
+    client.put_object(Bucket="cache-bucket", Key="p/big.tif", Body=b"x" * 4000)
+    client.put_object(Bucket="cache-bucket", Key="p/small.json", Body=b"{}")
+    with caplog.at_level("INFO", logger="landcover.storage"):
+        cache.ensure(be, "small.json")
+        assert not caplog.records
+        cache.ensure(be, "big.tif")
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines[0].startswith("fetch s3://cache-bucket/p/big.tif (")
+    assert lines[-1].startswith("fetched big.tif in ")
+    assert all(" big.tif " in m and "%" in m for m in lines[1:-1])
+
+
 def test_validation_memoised_within_stage(s3, tmp_path):
     client, calls = s3
     be, cache = mk(client, tmp_path)
@@ -148,7 +166,7 @@ class _SlowBackend:
     def __init__(self, log): self.log = log
     def uri(self, key): return f"fake://{key}"
     def head(self, key): return ObjectInfo(1000, "e1")
-    def download(self, key, dest):
+    def download(self, key, dest, size=None):
         with open(self.log, "a") as f:
             f.write("d\n")
         with open(dest, "wb") as f:

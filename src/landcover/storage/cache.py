@@ -139,7 +139,7 @@ class Cache:
                 e.part.unlink(missing_ok=True)
                 e.meta.unlink(missing_ok=True)
                 try:
-                    backend.download(key, e.part)
+                    backend.download(key, e.part, size=info.size)
                     os.replace(e.part, e.data)
                 finally:
                     e.part.unlink(missing_ok=True)

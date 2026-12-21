@@ -1,10 +1,13 @@
 """Storage backends. One narrow interface; this module holds the local implementation."""
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import stat
 import tempfile
+import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,6 +16,43 @@ from typing import Any, Protocol
 from botocore.exceptions import ClientError
 
 TMP_PREFIX = ".tmp-"
+LOG_DOWNLOADS_FROM_BYTES = 64 * 2**20   # S3 reads at least this big log start, progress and end
+PROGRESS_STEP_PCT = 10
+log = logging.getLogger("landcover.storage")
+
+
+def _size(n: float) -> str:
+    return f"{n / 1e9:.2f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
+
+
+def _elapsed(s: float) -> str:
+    m, s = divmod(int(round(s)), 60)
+    return f"{m}m {s:02d}s" if m else f"{s}s"
+
+
+class _Progress:
+    """boto3 transfer callback: logs every ``PROGRESS_STEP_PCT`` percent. The transfer manager calls it
+    from several threads at once."""
+
+    def __init__(self, uri: str, size: int):
+        self.name, self.size, self.done = uri.rsplit("/", 1)[-1], size, 0
+        self.next_pct, self.t0, self._mu = PROGRESS_STEP_PCT, time.monotonic(), threading.Lock()
+        log.info("fetch %s (%s)", uri, _size(size))
+
+    def _rate(self) -> str:
+        return f"{self.done / max(time.monotonic() - self.t0, 1e-6) / 1e6:.1f} MB/s"
+
+    def __call__(self, n: int) -> None:
+        with self._mu:
+            self.done += n
+            pct = 100 * self.done / self.size
+            if pct >= self.next_pct and pct < 100:
+                log.info("  %s %d%% · %s", self.name, pct, self._rate())
+                while self.next_pct <= pct:
+                    self.next_pct += PROGRESS_STEP_PCT
+
+    def finished(self) -> None:
+        log.info("fetched %s in %s · %s", self.name, _elapsed(time.monotonic() - self.t0), self._rate())
 
 
 @dataclass(frozen=True)
@@ -30,7 +70,7 @@ class Listing:
 class Backend(Protocol):
     def head(self, key: str) -> ObjectInfo | None: ...
     def local_path(self, key: str) -> Path | None: ...
-    def download(self, key: str, dest: Path) -> None: ...
+    def download(self, key: str, dest: Path, size: int | None = None) -> None: ...
     def begin_write(self, key: str) -> Path: ...
     def commit_write(self, staged: Path, key: str) -> None: ...
     def abort_write(self, staged: Path) -> None: ...
@@ -60,7 +100,7 @@ class LocalBackend:
     def local_path(self, key: str) -> Path | None:
         return self._p(key)
 
-    def download(self, key: str, dest: Path) -> None:
+    def download(self, key: str, dest: Path, size: int | None = None) -> None:
         try:
             shutil.copyfile(self._p(key), dest)
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
@@ -165,13 +205,18 @@ class S3Backend:
     def local_path(self, key: str) -> Path | None:
         return None
 
-    def download(self, key: str, dest: Path) -> None:
+    def download(self, key: str, dest: Path, size: int | None = None) -> None:
+        """``size`` (the object's size, when the caller already knows it) turns on progress logging for
+        objects of at least ``LOG_DOWNLOADS_FROM_BYTES``."""
+        progress = _Progress(self.uri(key), size) if size is not None and size >= LOG_DOWNLOADS_FROM_BYTES else None
         try:
-            self.client.download_file(self.bucket, self._k(key), str(dest))
+            self.client.download_file(self.bucket, self._k(key), str(dest), Callback=progress)
         except ClientError as e:
             if _code(e) in _MISSING:
                 raise FileNotFoundError(key) from None
             raise
+        if progress is not None:
+            progress.finished()
 
     def begin_write(self, key: str) -> Path:
         d = Path(tempfile.mkdtemp(prefix=TMP_PREFIX))
