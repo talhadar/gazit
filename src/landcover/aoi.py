@@ -382,20 +382,34 @@ def safe_name(name: str) -> str:
     return s[:80]
 
 
+def _listed_composites():
+    """``is_cached`` that lists each tile's composite folder once, instead of one lookup per composite: on S3 a
+    yearly plan needs up to 12 composites per month, and a lookup each takes seconds in total."""
+    names: dict[str, set[str]] = {}
+
+    def is_cached(tile: str, year: int, month: int) -> bool:
+        ref = composite_path(tile, year, month)
+        if tile not in names:
+            names[tile] = {r.name for r in ref.parent.list(delimiter=True).objects}
+        return ref.name in names[tile]
+    return is_cached
+
+
 def build_plan(aoi: Aoi, end: str | date, every_months: int = 1, start: str | date | None = None,
                name: str | None = None, today: date | None = None,
                grid: tuple[GridTile, ...] | None = None, is_cached=None,
                lag_offsets: "list[int] | None" = None) -> dict:
     """The tile-by-month plan as a JSON-able dict.
 
-    ``is_cached(tile, year, month) -> bool`` defaults to checking for the full-tile composite on disk.
+    ``is_cached(tile, year, month) -> bool`` defaults to checking for the full-tile composite in storage
+    (one listing per tile).
 
     With ``lag_offsets`` (a seasonal model) every past month also needs the composites that many months
     earlier. They are listed once per tile and month, whatever number of months need them: each composite
     carries its ``roles`` (``anchor`` / ``lag``) and ``needed_by`` (the anchor months that use it as a lag),
     and the plan lists ``lag_months`` (the months that are lags only).
     """
-    is_cached = is_cached or (lambda t, y, m: composite_path(t, y, m).exists())
+    is_cached = is_cached or _listed_composites()
     months = month_plan(end, every_months, start, today)
     start_d, end_d = parse_date(DEFAULT_START if start is None else start), parse_date(end)
     epsg = target_epsg(aoi.geometry)

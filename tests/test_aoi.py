@@ -379,6 +379,17 @@ def test_default_cache_check_uses_composite_path(tmp_path, monkeypatch):
     assert st[("36AAA", 11)] == "cached" and st[("36AAA", 12)] == "to_download"
 
 
+def test_default_cache_check_lists_each_tile_once(monkeypatch):
+    from landcover.storage.ref import Ref
+    calls = []
+    real_list = Ref.list
+    monkeypatch.setattr(Ref, "list", lambda self, *a, **k: calls.append(self.key) or real_list(self, *a, **k))
+    monkeypatch.setattr(Ref, "stat", lambda self: pytest.fail("per-composite lookup"))
+    aoi = parse_aoi(poly(35.2, 31.2, 35.5, 31.5))
+    plan = build_plan(aoi, "2024-12", 1, start="2024-01", today=date(2025, 1, 1), grid=grid())
+    assert len(calls) == len({c["tile"] for c in plan["composites"]}) == len(set(calls))
+
+
 # ---- the committed grid -------------------------------------------------------------------------
 
 def test_committed_grid_is_limited_to_bbox_and_has_tile_and_epsg():
