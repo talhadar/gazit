@@ -73,7 +73,8 @@ store so the same polygon, month and model is never classified twice. A `storage
 `classmaps` resolves it to the `composites` backend under a `classmaps` path; an explicit entry wins (the example
 configs list it). Entries live at `<aoi hash>/v<CLASSMAP_VERSION>/<model key>/`, where the hash is a content hash of
 the exact polygon (ring direction and start vertex do not matter, the area name does not count), and the model key is the
-stage-1 run id, or `<stage-1>__<refine>` for refined runs. Each area folder also holds `aoi.geojson`. A month is
+stage-1 run id, or `<stage-1>__<refine>` for refined runs, with `__urban-greenery-v<rule version>` appended when the urban
+greenery cleanup was requested. Each area folder also holds `aoi.geojson`. A month is
 complete only when its `YYYYMM.stats.json` exists (it is written last, every file atomically), so a crash never
 leaves a reusable half-map. There is no eviction: delete an area's or model's folder by hand to purge it. Bump
 `CLASSMAP_VERSION` (in `classify_month.py`) on any change that affects output pixels; old entries are then
@@ -298,6 +299,31 @@ config is selected with `LANDCOVER_CONFIG` (default `configs/v1.yaml`); the mode
 and class codes. Stage-2 refinement is not applied to v1.
 V1 predicts `human_made` as one class; it does not split buildings from other human-made areas. When comparing
 v1 to a model whose UI hides `human_made`, that class is excluded from both sides of the comparison.
+
+### Urban greenery as landscape (optional)
+
+V1's `agricultural` class also covers irrigated parks, lawns and other urban greenery. Tick **Treat urban greenery
+as landscape** (shown for yearly models) or pass `--urban-greenery` to `landcover mosaic --classify --model-kind
+yearly` to also write `<name>_YYYYMM_urban_class.tif` next to each class map. The plain class map is not changed.
+In the cleaned map an agricultural patch becomes `other` when:
+
+1. all of it lies inside the city envelope: v1 `human_made` pixels with gaps of up to about 300 m between
+   built-up areas closed (a 150 m closing) and enclosed holes filled; and
+2. fewer than half of its pixels show a cultivation event in the 12-month window: NDVI at or below 0.20 in one
+   valid month and at or above 0.45 in another.
+
+Connected agriculture often merges fields, orchards and lawns into one large patch, so inside a patch that would
+be relabelled a pixel still stays agricultural when at least half of the agricultural pixels in the 50 m square
+around it show a cultivation event. Such kept groups smaller than 0.1 ha are relabelled anyway.
+
+Patches that reach outside the envelope stay agricultural. The rule needs no training or external labels, and is
+recomputed from each window's own map and imagery, so it follows land-use change. By design, it also relabels
+orchards and other farms inside towns unless they were visibly worked that year. It sees the polygon plus 1 km
+around it, so draw the polygon around the whole town for the best envelope; a patch that touches the edge of
+that analysed area is left unchanged. Months with the cleanup use their own class map store entries
+(`<run>__urban-greenery-v2`), so they never reuse, or are reused as, plain results. Each cleaned map has a
+`_urban_class.json` sidecar and the month's stats record the settings and the number of relabelled pixels. In
+the Jobs tab, **View cleaned map** opens the cleaned maps.
 
 ## Area-of-interest plan (`mosaic --plan`)
 

@@ -478,3 +478,55 @@ def test_yearly_missing_tile_month_is_explicit_and_preserves_work(tmp_path):
                        composite_for=lambda t, y, m: tmp_path / "missing.tif" if (y, m) == (2023, 12) else comp,
                        yearly_months=window_months(YEAR, MONTH))
     assert existing.read_text() == "keep"
+
+
+def test_yearly_urban_greenery_writes_a_cleaned_map_in_its_own_store_variant(tmp_path):
+    from landcover import urban_greenery as ug
+    from landcover.predict import window_months
+    aoi = box(33.50, 31.50, 33.506, 31.505)
+    months = window_months(YEAR, MONTH)
+    tr, h, w = target_grid(project_geometry(aoi, 4326, EPSG), ug.CONTEXT_PX)
+    data = np.full((7, h, w), 1000, np.int16)      # NDVI 0 in every month: never cultivated
+    data[5], data[6] = 7, 0
+    comp = tmp_path / "comp.tif"
+    _write_cog(comp, data, tr, CRS.from_epsg(EPSG))
+    seen = []
+
+    def predictor(image, month, out_dir, *, images):
+        """Built-up everywhere around a 10 x 10 px park in the middle of the polygon."""
+        with rasterio.open(image) as ds:
+            seen.append((ds.height, ds.width, len(images)))
+            prof = dict(driver="GTiff", dtype="uint8", height=ds.height, width=ds.width, crs=ds.crs,
+                        transform=ds.transform, nodata=255)
+        cls = np.full((prof["height"], prof["width"]), 2, np.uint8)
+        cy, cx = prof["height"] // 2, prof["width"] // 2
+        cls[cy - 5:cy + 5, cx - 5:cx + 5] = 1
+        out = out_dir / (image.stem + "_class.tif")
+        write_class(out, cls, prof, COLORMAP)
+        out.with_name(image.stem + ".json").write_text(json.dumps(
+            {"model_kind": "yearly", "classes": {"0": "water", "1": "agricultural", "2": "human_made", "3": "other"}}))
+        return out
+
+    with pytest.raises(ClassifyError, match="yearly model"):
+        classify_month(aoi, TILES, YEAR, MONTH, tmp_path / "x", "aoi", predictor,
+                       composite_for=lambda t, y, m: comp, urban_greenery=True)
+    res = classify_month(aoi, TILES, YEAR, MONTH, tmp_path / "job", "aoi", predictor,
+                         composite_for=lambda t, y, m: comp, yearly_months=months, model_run="m1",
+                         urban_greenery=True)
+    assert seen == [(h, w, 12)]       # the rule sees 1 km around the polygon
+    with rasterio.open(res.class_map) as plain, rasterio.open(res.urban_class_map) as cleaned:
+        assert plain.transform == cleaned.transform and plain.shape == cleaned.shape
+        a, b = plain.read(1), cleaned.read(1)
+    changed = a != b
+    assert changed.sum() == 100 and (a[changed] == 1).all() and (b[changed] == 3).all()
+    assert res.stats["urban_greenery"]["relabelled_px"] == 100
+    meta = json.loads(res.urban_class_map.with_suffix(".json").read_text())
+    assert meta["class_map"] == res.urban_class_map.name and meta["urban_greenery"]["version"] == ug.RULE_VERSION
+    assert store.is_complete(store.entry_ref(aoi, "m1", None, cm.CLASSMAP_VERSION, ug.VARIANT), YEAR, MONTH)
+    assert not store.is_complete(store.entry_ref(aoi, "m1", None, cm.CLASSMAP_VERSION), YEAR, MONTH)
+
+    again = classify_month(aoi, TILES, YEAR, MONTH, tmp_path / "other", "renamed", predictor,
+                           composite_for=_no_composites, yearly_months=months, model_run="m1",
+                           urban_greenery=True)
+    assert again.reused and again.urban_class_map.name == "renamed_202403_urban_class.tif"
+    assert json.loads(again.urban_class_map.with_suffix(".json").read_text())["class_map"] == again.urban_class_map.name

@@ -45,8 +45,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from landcover import classify_month, classmap_store     # imported here, never first inside a worker thread:
-from landcover.aoi import load_aoi                       # a late import there breaks later fork() calls on macOS
+from landcover import classify_month, classmap_store, urban_greenery  # imported here, never first inside a worker thread:
+from landcover.aoi import load_aoi                                    # a late import there breaks later fork() calls on macOS
 from landcover.lags import lag_candidates
 from landcover.predict import window_months
 from landcover.storage import STORAGE_ENV, Ref
@@ -509,6 +509,8 @@ class JobRunner:
                 argv += ["--refine-run", model["refine_run"]]
                 if model.get("builtup_config"):
                     argv += ["--builtup-config", model["builtup_config"]]
+            if job["options"].get("urban_greenery") and model.get("kind") == "yearly":
+                argv.append("--urban-greenery")
             if lags:
                 argv += ["--lag-months", *lags]
             if not publish:     # a partial month (a tile had no scenes) must never become a class map store entry
@@ -584,7 +586,10 @@ class JobRunner:
         try:
             aoi = load_aoi(location_arg(self.store.folder(job["id"]) / "aoi.geojson"))
             refine = model.get("refine_run") if job["options"].get("refine") else None
-            return classmap_store.entry_ref(aoi.geometry, model["run"], refine, classify_month.CLASSMAP_VERSION)
+            variant = (urban_greenery.VARIANT if job["options"].get("urban_greenery") and model.get("kind") == "yearly"
+                       else None)
+            return classmap_store.entry_ref(aoi.geometry, model["run"], refine, classify_month.CLASSMAP_VERSION,
+                                            variant)
         except Exception as e:      # reuse is an optimisation: never let it stop the job
             self.store.append_log(job["id"], f"class map store unavailable, nothing will be reused: {e}")
             return None
@@ -763,7 +768,8 @@ class JobRunner:
                               if k in st}
                 m["attention"] = (st.get("pct_fallback", 0) + st.get("pct_nodata", 0)) > ATTENTION_BAD_PCT
         with self._lock:
-            m["outputs"] = {k: f for k, f in (("quality", f"{stem}_quality.tif"), ("class_map", f"{stem}_class.tif"))
+            m["outputs"] = {k: f for k, f in (("quality", f"{stem}_quality.tif"), ("class_map", f"{stem}_class.tif"),
+                                              ("urban_class_map", f"{stem}{urban_greenery.CLASS_SUFFIX}"))
                             if (folder / f).exists()}
 
     def _classify_month(self, job: dict, m: dict) -> None:

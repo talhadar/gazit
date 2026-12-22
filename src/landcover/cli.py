@@ -131,6 +131,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--no-publish", action="store_true",
                     help="with --classify: still read the class map store, but never write to it "
                          "(for months known to be incomplete)")
+    sp.add_argument("--urban-greenery", action="store_true",
+                    help="with --model-kind yearly: also write <name>_YYYYMM_urban_class.tif, the class map with "
+                         "agriculture inside the built-up envelope relabelled other unless cultivated that year")
     sp.add_argument("--verbose", "-v", action="store_true")
     return p
 
@@ -189,6 +192,9 @@ def _mosaic_months(args: argparse.Namespace, cfg: Config | None, aoi, plan: dict
         print("error: --model-kind yearly requires --classify and cannot be combined with "
               "--lag-months, --refine-run, --builtup-config or --download", file=sys.stderr)
         return 2
+    if args.urban_greenery and args.model_kind != "yearly":
+        print("error: --urban-greenery needs --model-kind yearly", file=sys.stderr)
+        return 2
     if remote_out is not None:
         _publish_staged(out_dir, remote_out, ("aoi.geojson",))
     if args.download:
@@ -244,9 +250,12 @@ def _mosaic_months(args: argparse.Namespace, cfg: Config | None, aoi, plan: dict
                 res = classify_month(aoi.geometry, tiles, m["year"], m["month"], out_dir, name, predictor,
                                      model_run=args.model_run, refine_run=args.refine_run,
                                      reuse=not args.no_reuse, publish=not args.no_publish, lag_months=lags,
-                                     yearly_months=yearly_months, buffer_px=buffer_px)
+                                     yearly_months=yearly_months, buffer_px=buffer_px,
+                                     urban_greenery=args.urban_greenery)
                 print(res.quality)
                 print(res.class_map)
+                if res.urban_class_map:
+                    print(res.urban_class_map)
                 continue
             res = mosaic_month(aoi.geometry, tiles, m["year"], m["month"], out,
                                mask=not args.no_mask, buffer_px=args.buffer)

@@ -6,10 +6,12 @@ Layout (kind ``classmaps``)::
     <aoi hash>/v<version>/<model key>/YYYYMM_class.tif
                                       YYYYMM_quality.tif
                                       YYYYMM_sentinel.tif (newly classified months)
-                                      YYYYMM_class.json   (refined runs only)
+                                      YYYYMM_class.json   (refined and yearly runs)
+                                      YYYYMM_urban_class.tif, YYYYMM_urban_class.json (urban greenery variant)
                                       YYYYMM.stats.json   (written last: its presence means "complete")
 
-``<model key>`` is the stage-1 run id, or ``<stage-1>__<refine>`` when refinement was applied. Every file is
+``<model key>`` is the stage-1 run id, or ``<stage-1>__<refine>`` when refinement was applied, with
+``__<variant>`` appended for an output variant such as ``urban-greenery-v1``. Every file is
 written atomically (``Ref.write``), so two writers of the same entry just race to the same content and no
 locking is needed. There is no eviction: delete a folder by hand to purge it.
 """
@@ -37,10 +39,14 @@ def run_id(run: "str | Path | Ref") -> str:
     return run.name if isinstance(run, Ref) else Path(str(run)).name
 
 
-def model_key(model_run: "str | Path | Ref", refine_run: "str | Path | Ref | None" = None) -> str:
-    """Stage-1 run id, or ``<stage-1>__<refine>`` when refinement was applied."""
+def model_key(model_run: "str | Path | Ref", refine_run: "str | Path | Ref | None" = None,
+              variant: str | None = None) -> str:
+    """Stage-1 run id, or ``<stage-1>__<refine>`` when refinement was applied, plus ``__<variant>`` for an
+    output variant (e.g. the urban greenery cleanup), so variant entries never mix with plain ones."""
     key = run_id(model_run)
-    return f"{key}__{run_id(refine_run)}" if refine_run else key
+    if refine_run:
+        key = f"{key}__{run_id(refine_run)}"
+    return f"{key}__{variant}" if variant else key
 
 
 def area_ref(aoi: BaseGeometry) -> Ref:
@@ -49,9 +55,9 @@ def area_ref(aoi: BaseGeometry) -> Ref:
 
 
 def entry_ref(aoi: BaseGeometry, model_run: "str | Path | Ref", refine_run: "str | Path | Ref | None",
-              version: int) -> Ref:
-    """The store folder for this area, pipeline version and model."""
-    return area_ref(aoi) / f"v{version}" / model_key(model_run, refine_run)
+              version: int, variant: str | None = None) -> Ref:
+    """The store folder for this area, pipeline version, model and output variant."""
+    return area_ref(aoi) / f"v{version}" / model_key(model_run, refine_run, variant)
 
 
 def _stem(year: int, month: int) -> str:

@@ -101,3 +101,24 @@ def test_yearly_missing_anchor_on_all_tiles_fails(env):
     assert job["months"][0]["status"] == "failed"
     assert "2022-01" in job["months"][0]["reason"]
     assert not fake.mosaic_args
+
+
+def test_urban_greenery_is_a_yearly_option_with_its_own_store_variant(api):
+    write_run("yearly1", "yearly", "2026-06-01T00:00:00+00:00")
+    seed(2022, 1, run="yearly1", refine=None)      # a plain stored result is not the cleaned one
+    request = body(start="2022-01", end="2022-01", model="yearly1", profile="work", confirmed=True,
+                   urban_greenery=True)
+    assert [m["reused"] for m in api.post("/api/plan", json=request).json()["months"]] == [False]
+    assert api.post("/api/plan", json=dict(request, urban_greenery=False)).json()["months"][0]["reused"]
+
+    response = api.post("/api/jobs", json=request)
+    assert response.status_code == 200, response.text
+    wait_idle(api)
+    job = api.svc.store.load(response.json()["id"])
+    assert job["options"]["urban_greenery"] is True and job["status"] == "done"
+    mosaic = next(c[3:] for c in api.steps.calls if c[3] == "mosaic")
+    assert "--urban-greenery" in mosaic
+    assert job["months"][0]["outputs"]["urban_class_map"] == "field_202201_urban_class.tif"
+
+    single = api.post("/api/jobs", json=body(model="v2_new", profile="work", confirmed=True, urban_greenery=True))
+    assert single.status_code == 422 and "yearly model" in single.text

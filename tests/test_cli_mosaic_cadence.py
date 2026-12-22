@@ -157,15 +157,20 @@ def test_yearly_cli_passes_each_rolling_window(tmp_path, monkeypatch):
     monkeypatch.setattr(cm, "yearly_predictor", predictor)
     area = tmp_path / "a.geojson"
     area.write_text(json.dumps(AREA), encoding="utf-8")
-    args = build_parser().parse_args(["mosaic", "-c", "u.yaml", "--area", str(area), "--from", "2024-01",
-                                      "--to", "2024-02", "--out-dir", str(tmp_path / "out"), "--classify",
-                                      "--model-kind", "yearly", "--model-run", "r", "--model-config", "v1.yaml",
-                                      "--no-publish"])
+    args_list = ["mosaic", "-c", "u.yaml", "--area", str(area), "--from", "2024-01",
+                 "--to", "2024-02", "--out-dir", str(tmp_path / "out"), "--classify",
+                 "--model-kind", "yearly", "--model-run", "r", "--model-config", "v1.yaml", "--no-publish"]
+    args = build_parser().parse_args(args_list)
     assert run_mosaic(args, None) == 0
     assert [(y, m) for y, m, _ in seen] == [(2024, 1), (2024, 2)]
     for y, m, kw in seen:
         assert kw["yearly_months"] == window_months(y, m)
-        assert kw["buffer_px"] == 20 and kw["publish"] is False
+        assert kw["buffer_px"] == 20 and kw["publish"] is False and kw["urban_greenery"] is False
+    seen.clear()
+    assert run_mosaic(build_parser().parse_args(args_list + ["--urban-greenery"]), None) == 0
+    assert seen and all(kw["urban_greenery"] is True for *_, kw in seen)
+    single = [a for a in args_list if a not in ("--model-kind", "yearly")] + ["--urban-greenery"]
+    assert run_mosaic(build_parser().parse_args(single), None) == 2
 
 
 def test_yearly_cli_end_to_end_and_missing_input(tmp_path, monkeypatch, capsys):
