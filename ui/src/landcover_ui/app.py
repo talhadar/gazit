@@ -468,6 +468,8 @@ def create_app(services: Services | None = None) -> FastAPI:
         plan = _plan_for(aoi, body, found)
         plan["date_from"], plan["date_to"] = plan["start"], plan["end"]
         summary = plan["summary"]
+        if not plan["tiles"]["selected"]:
+            raise AoiError("nothing to build: the area does not overlap any supported tile")
         if summary["composites"] == 0:
             raise AoiError("nothing to build: no sampled month is in the past (or the end is before the first sample)")
         if summary["to_build"] > CONFIRM_ABOVE and not body.get("confirmed"):

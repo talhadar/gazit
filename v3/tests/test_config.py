@@ -45,6 +45,14 @@ def test_rejects_unknown_tile_and_overlap():
         Config.model_validate(cfg_dict(tiles={"train": ["36RUV"], "holdout": ["36RUV"]}))
 
 
+@pytest.mark.parametrize("removed", ["36SXD", "36SXC"])
+def test_rejects_pruned_tile_but_allows_coastal_neighbor(removed):
+    with pytest.raises(ValueError, match=f"{removed}.*not in the tile grid"):
+        Config.model_validate(cfg_dict(tiles={"train": [removed], "holdout": []}))
+    coastal = Config.model_validate(cfg_dict(tiles={"train": ["36SXB"], "holdout": []}))
+    assert coastal.tiles.all == ["36SXB"]
+
+
 def test_hash_changes_with_compositing():
     a = load_config(V3_YAML)
     d = cfg_dict()

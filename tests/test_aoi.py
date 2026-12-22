@@ -407,6 +407,45 @@ def test_committed_grid_is_limited_to_bbox_and_has_tile_and_epsg():
     assert {"36RUV", "36SXA", "40RCN", "39SWS", "37SDB"} <= names
 
 
+def test_grid_generation_removes_sea_but_keeps_tiny_land_overlap(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from shapely.geometry import mapping
+
+    from scripts.make_tile_grid import prune_grid
+
+    mask = tmp_path / "land.parquet"
+    pq.write_table(pa.table({"wkb": [box(1, 0, 1.99, 0.001).wkb]}), mask)
+    sidecar = mask.with_suffix(".json")
+    sidecar.write_text(json.dumps({"bbox": [0, 0, 3, 1]}), encoding="utf-8")
+    features = [
+        {"properties": {"tile": name}, "geometry": mapping(box(x, 0, x + 1, 1))}
+        for x, name in enumerate(("touches shore", "coastal", "offshore"))
+    ]
+    assert prune_grid({"features": features}, mask)["features"] == [features[1]]
+
+    sidecar.write_text(json.dumps({"bbox": [0, 0, 2.5, 1]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="does not cover tile offshore"):
+        prune_grid({"features": features}, mask)
+
+
+def test_grid_generation_drops_redundant_tiles_without_losing_land(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from shapely.geometry import mapping
+
+    from scripts.make_tile_grid import prune_grid
+
+    mask = tmp_path / "land.parquet"
+    pq.write_table(pa.table({"wkb": [box(0, 0, 4, 1).wkb]}), mask)
+    mask.with_suffix(".json").write_text(json.dumps({"bbox": [0, 0, 4, 1]}), encoding="utf-8")
+    features = [
+        {"properties": {"tile": name}, "geometry": mapping(box(left, 0, right, 1))}
+        for name, left, right in [("west", 0, 2), ("east", 2, 4), ("center", 1, 3), ("east-copy", 2, 4)]
+    ]
+    assert prune_grid({"features": features}, mask)["features"] == [features[0], features[3]]
+
+
 def test_real_grid_finds_known_tile_and_straddling_area():
     t = Transformer.from_crs("EPSG:32636", "EPSG:4326", always_xy=True)
     lon, lat = t.transform(500000, 3450000)  # middle of a 36R tile column

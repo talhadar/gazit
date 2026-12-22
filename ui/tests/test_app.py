@@ -40,6 +40,24 @@ def test_grid_served(client):
     assert r.status_code == 200
     feats = r.json()["features"]
     assert feats and {"tile", "epsg"} <= set(feats[0]["properties"])
+    ids = {f["properties"]["tile"] for f in feats}
+    assert not {"36SXD", "36SXC", "37QFV"} & ids  # sea-only and redundant coastal tiles
+    assert {"36SXB", "36SYB", "36SYC"} <= ids
+
+
+def test_offshore_area_cannot_be_planned_as_a_tile_or_queued(client, monkeypatch):
+    aoi = {"type": "Polygon", "coordinates": [[
+        [34.5, 34.8], [34.51, 34.8], [34.51, 34.81], [34.5, 34.81], [34.5, 34.8],
+    ]]}  # inside formerly selectable offshore tile 36SXD only
+    body = {"aoi": aoi, "start": "2020-03", "end": "2020-03"}
+    model = {"id": "test", "run": "test", "classes": {}, "refinement": None}
+    monkeypatch.setattr(app_mod, "latest_model", lambda: model)
+
+    preview = client.post("/api/plan", json=body)
+    assert preview.status_code == 200
+    assert preview.json()["tiles"]["selected"] == [] and preview.json()["composites"] == []
+    job = client.post("/api/jobs", json=body)
+    assert job.status_code == 422 and "does not overlap any supported tile" in job.json()["detail"]
 
 
 def test_basemaps_from_config_without_code_change(client, tmp_path, monkeypatch):

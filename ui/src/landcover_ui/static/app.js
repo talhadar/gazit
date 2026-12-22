@@ -46,7 +46,7 @@
   }
 
   async function loadGrid() {
-    const gj = await (await fetch("/api/grid")).json();
+    const gj = await (await fetch("/api/grid", { cache: "no-cache" })).json();
     for (const f of gj.features) {
       const ring = f.geometry.type === "Polygon" ? f.geometry.coordinates[0] : f.geometry.coordinates[0][0];
       let x0 = 181, x1 = -181, y0 = 91, y1 = -91;

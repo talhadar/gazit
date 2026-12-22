@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from functools import lru_cache
@@ -382,7 +383,7 @@ def safe_name(name: str) -> str:
     return s[:80]
 
 
-def _listed_composites():
+def listed_composites() -> Callable[[str, int, int], bool]:
     """``is_cached`` that lists each tile's composite folder once, instead of one lookup per composite: on S3 a
     yearly plan needs up to 12 composites per month, and a lookup each takes seconds in total."""
     names: dict[str, set[str]] = {}
@@ -409,7 +410,7 @@ def build_plan(aoi: Aoi, end: str | date, every_months: int = 1, start: str | da
     carries its ``roles`` (``anchor`` / ``lag``) and ``needed_by`` (the anchor months that use it as a lag),
     and the plan lists ``lag_months`` (the months that are lags only).
     """
-    is_cached = is_cached or _listed_composites()
+    is_cached = is_cached or listed_composites()
     months = month_plan(end, every_months, start, today)
     start_d, end_d = parse_date(DEFAULT_START if start is None else start), parse_date(end)
     epsg = target_epsg(aoi.geometry)

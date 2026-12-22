@@ -56,6 +56,20 @@ def test_lists_only_v3_prediction_maps(client):
     assert [(r["run"], r["tile"], r["month"]) for r in rows] == [("r1", TILE, "2026-01"), ("r1", TILE, "2026-03")]
 
 
+@pytest.mark.parametrize("removed", ["36SXD", "36SXC"])
+def test_pruned_tile_cannot_be_selected_even_with_a_saved_map(jclient, removed):
+    ref = prediction_path("r1", removed, 2026, 1)
+    with ref.write() as path:
+        path.write_bytes(b"old offshore map")
+    assert removed not in jclient.get("/api/config").json()["tiles"]
+    for endpoint in ("/api/plan", "/api/jobs"):
+        resp = jclient.post(endpoint, json={"tile": removed, "month": "2026-01", "mode": "single", "run": "r1"})
+        assert resp.status_code == 422 and "not a tile of the config" in resp.json()["detail"]
+    assert jclient.get("/api/class-maps").json() == []
+    assert jclient.get("/api/class-maps/viewer", params={"map": ref.key}).status_code == 404
+    assert ref.exists()
+
+
 def test_viewer_returns_bounds_and_legend(client):
     ref = write_map()
     v = client.get("/api/class-maps/viewer", params={"map": ref.key}).json()

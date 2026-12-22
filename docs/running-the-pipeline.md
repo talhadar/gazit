@@ -315,5 +315,19 @@ Each sampled month is an ordinary single-month composite, so cadences share cach
 Prints JSON: the minimal covering tile set (other overlapping tiles under `redundant`), the month
 plan grouped by year, the target UTM projection, and a tile-by-month table marked `cached` or
 `to_download` (months in the future are flagged). Warnings go to stderr and into the JSON.
-The tile grid is `src/landcover/data/tile_grid.geojson`, regenerated from ESA's tiling-grid KML with
-`uv run python scripts/make_tile_grid.py GRID.zip [--bbox W S E N]`. Building the mosaic itself arrives in a later phase.
+The map overlay, API planner and mosaic use `src/landcover/data/tile_grid.geojson`. The grid omits
+tiles with no positive-area overlap with the project's OSM land mask (`data/land/land.parquet`).
+It also omits a tile if all its mapped land is covered by the remaining tiles. Smaller land
+patches are considered first, and each removal is checked against the tiles still available.
+This keeps unique coastal and island coverage even when it occupies a tiny fraction of a tile.
+A request outside the supported grid cannot start a job. Existing imagery and results are not deleted.
+
+Regenerate both shipped grids from ESA's tiling-grid KML (or re-filter an existing GeoJSON):
+
+```bash
+uv run python scripts/make_tile_grid.py GRID.zip
+uv run python scripts/make_tile_grid.py GRID.zip --out v3/src/landcover_v3/data/tile_grid.geojson
+```
+
+For a different region, use `--bbox` with KML input and `--land-mask` pointing to an OSM mask whose
+`.json` extent covers the resulting footprints in full.

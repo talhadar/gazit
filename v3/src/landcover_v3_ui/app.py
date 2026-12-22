@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from landcover_v3 import plan as planner
 from landcover_v3.config import Config, load_config, parse_month
 from landcover_v3.features import MODES
+from landcover_v3.grid import known_tiles
 from landcover_v3.paths import V3_ROOT, artifact
 from landcover_v3.runs import read_manifest
 from landcover_v3.storage import read_all
@@ -34,9 +35,10 @@ KEY_RE = re.compile(r"^(?P<run>[\w.\-]+)/(?P<tile>\w{5})/(?P=tile)_(?P<year>\d{4
 
 def list_class_maps() -> list[dict]:
     out = []
+    supported = known_tiles()
     for ref in artifact("predictions").list().objects:
         m = KEY_RE.match(ref.key)
-        if m:
+        if m and m["tile"] in supported:
             out.append({"key": ref.key, "run": m["run"], "tile": m["tile"], "month": f"{m['year']}-{m['month']}"})
     return sorted(out, key=lambda e: (e["run"], e["tile"], e["month"]))
 
@@ -65,8 +67,11 @@ def load_basemaps() -> dict:
 
 
 def _map_ref(key: str):
-    if not KEY_RE.match(key):
+    match = KEY_RE.match(key)
+    if not match:
         raise HTTPException(422, "not a v3 class-map key")
+    if match["tile"] not in known_tiles():
+        raise HTTPException(404, "class-map tile is not in the supported tile grid")
     ref = artifact("predictions", key)
     if not ref.exists():
         raise HTTPException(404, f"no class map {key}")

@@ -15,6 +15,11 @@ v3/run.sh --storage v3/configs/storage.minio.example.yaml composites check
 
 Needs `CDSE_S3_ACCESS_KEY` / `CDSE_S3_SECRET_KEY` (env or `.env`) for `build`. Tests: `cd v3 && uv run pytest`.
 
+The v3 tile picker, API, and config validation use the shipped land tile grid. Sea-only tiles and
+tiles whose mapped land is fully covered by the retained tiles are unavailable, including in the
+class-map picker. Remove these tiles from custom v3 configs. See
+[grid regeneration](../docs/running-the-pipeline.md#area-of-interest-plan-mosaic---plan).
+
 ## Storage
 
 Same config format as v1/v2 (named backends, per-artifact routing, local cache), with v3's own artifact kinds.

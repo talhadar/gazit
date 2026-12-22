@@ -14,7 +14,7 @@ AREA = {"type": "Polygon", "coordinates": [[[33.50, 31.50], [33.53, 31.50], [33.
 @pytest.fixture(autouse=True)
 def _grid(monkeypatch):
     monkeypatch.setattr(aoi_mod, "load_grid", lambda *a, **k: GRID)
-    monkeypatch.setattr(aoi_mod, "_listed_composites", lambda: lambda t, y, m: False)   # nothing is cached
+    monkeypatch.setattr(aoi_mod, "listed_composites", lambda: lambda t, y, m: False)   # nothing is cached
 
 
 def run(tmp_path, capsys, *extra, date_from="2023-11-15", date_to="2024-02-03"):
