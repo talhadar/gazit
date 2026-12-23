@@ -108,6 +108,11 @@ Check `data/composites/36RUV/36RUV_202103.tif` (7 bands) and its `.stats.json` i
 
 ## 2. Imagery
 
+V1 builds one tile-month at a time, using four Copernicus file downloads and four lossless
+GeoTIFF encoding threads by default. For a smaller machine or shared Copernicus account,
+use `--download-workers 1 --cog-threads 1` on `landcover composite`. The download limit is
+shared across runs using the same account.
+
 ```bash
 uv run landcover search    -c $C --tiles 36RUV 36SXA ...   # scene tables -> data/scenes/
 uv run landcover composite -c $C                           # 12 months x 13 training tiles

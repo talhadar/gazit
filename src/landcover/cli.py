@@ -41,6 +41,16 @@ def _tile(s: str) -> str:
         raise argparse.ArgumentTypeError(str(e))
 
 
+def _positive_int(s: str) -> int:
+    try:
+        value = int(s)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected a positive integer") from exc
+    if value < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="landcover", description=__doc__)
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -64,6 +74,10 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--plain-name", action="store_true",
                             help="with --window: save as <tile>_YYYYMM.tif instead of <tile>_YYYYMM_win...tif")
             sp.add_argument("--profile", help="CDSE credentials profile (else env vars)")
+            sp.add_argument("--download-workers", type=int, choices=range(1, 5),
+                            help="maximum simultaneous CDSE file downloads (default: 4)")
+            sp.add_argument("--cog-threads", type=_positive_int,
+                            help="threads for lossless GeoTIFF encoding (default: 4)")
         if name == "predict":
             sp.add_argument("--months", "-m", nargs="+", type=int, choices=range(1, 13), metavar="M",
                             help="predict month M from the 12 composites ending at M (earlier months "
@@ -274,7 +288,8 @@ def run_stage(name: str, cfg: Config, tiles: list[str], year: int, force: bool =
               months: list[int] | None = None, profile: str | None = None,
               keep_raw: bool = False, run: str | None = None, workers: int | None = None,
               confidence: str | None = None, baseline: str | None = None,
-              window: tuple[int, int, int, int] | None = None, plain_name: bool = False) -> int:
+              window: tuple[int, int, int, int] | None = None, plain_name: bool = False, *,
+              download_workers: int | None = None, cog_threads: int | None = None) -> int:
     log.info("stage=%s year=%d tiles=%d config_hash=%s", name, year, len(tiles), cfg.hash())
     if name == "search":
         from .search import get_scene_table
@@ -288,7 +303,8 @@ def run_stage(name: str, cfg: Config, tiles: list[str], year: int, force: bool =
         from .search import get_scene_table
         fetcher = S3Fetcher(load_credentials(profile))
         summary = run_composites(tiles, year, lambda t: get_scene_table(t, year), fetcher, cfg,
-                                 months=months, keep_raw=keep_raw, window=window, plain_name=plain_name)
+                                 months=months, keep_raw=keep_raw, window=window, plain_name=plain_name,
+                                 download_workers=download_workers, cog_threads=cog_threads)
         return 1 if summary.failed else 0
     if name == "labels":
         from .labels import build_labels
@@ -360,7 +376,9 @@ def main(argv: list[str] | None = None) -> int:
                      confidence=getattr(args, "confidence", None),
                      baseline=getattr(args, "baseline", None),
                      window=tuple(args.window) if getattr(args, "window", None) else None,
-                     plain_name=getattr(args, "plain_name", False))
+                     plain_name=getattr(args, "plain_name", False),
+                     download_workers=getattr(args, "download_workers", None),
+                     cog_threads=getattr(args, "cog_threads", None))
 
 
 if __name__ == "__main__":

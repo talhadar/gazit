@@ -38,8 +38,11 @@ def month_report(tile: str, year: int, month: int, window: Window | None = None,
 
 def run_composites(tiles: list[str], year: int, scenes_for, fetcher: Fetcher, cfg: Config,
                    months: list[int] | None = None, keep_raw: bool = False,
-                   window: Window | None = None, plain_name: bool = False) -> RunSummary:
-    """Build monthly composites for each tile. One failing month never stops the run."""
+                   window: Window | None = None, plain_name: bool = False, *,
+                   download_workers: int | None = None, cog_threads: int | None = None) -> RunSummary:
+    """Build one tile-month at a time, continuing after failures and defaulting to four threads per phase."""
+    download_workers = 4 if download_workers is None else download_workers
+    cog_threads = 4 if cog_threads is None else cog_threads
     months = list(months or range(1, 13))
     summary = RunSummary()
     for ti, tile in enumerate(tiles, 1):
@@ -49,7 +52,8 @@ def run_composites(tiles: list[str], year: int, scenes_for, fetcher: Fetcher, cf
             existed = composite_path(tile, year, m, window, plain_name).exists()
             try:
                 out = build_month(tile, year, m, scenes, fetcher, cfg, keep_raw=keep_raw, window=window,
-                                  plain_name=plain_name)
+                                  plain_name=plain_name, download_workers=download_workers,
+                                  cog_threads=cog_threads)
             except Exception as e:  # network drops etc.; rerun resumes
                 log.error("%s %d-%02d failed: %s", tile, year, m, e)
                 summary.failed.append((tile, m, str(e)))
