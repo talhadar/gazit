@@ -1,5 +1,6 @@
 import io
 from pathlib import Path
+from threading import Barrier, Event, Lock, get_ident
 
 import numpy as np
 import pytest
@@ -7,8 +8,10 @@ from tests.conftest import local
 import rasterio
 from rasterio.transform import from_origin
 
-from landcover.composite_io import BAND_NAMES, boa_offset, build_month
+from landcover import composite_io
+from landcover.composite_io import BANDS, BAND_NAMES, BandProgress, _FetchTiming, boa_offset, build_month
 from landcover.config import load_config
+from landcover.paths import composite_path
 from landcover.s3fetch import Fetched, S3Fetcher
 from landcover.search import Scene
 
@@ -50,11 +53,22 @@ def test_boa_offset_by_baseline():
     assert boa_offset("03.01") == 0 and boa_offset("02.14") == 0
 
 
-def test_build_month_cog_and_lazy_download(data):
+@pytest.mark.parametrize("cog_threads", (None, 4))
+def test_build_month_cog_and_lazy_download(data, monkeypatch, cog_threads):
     src = data / "src"
     scenes = [make_scene(src, "A", 3, 4, 3000), make_scene(src, "B", 8, 4, 5000)]
     f = DirFetcher(src)
-    out = build_month("36RUV", 2021, 3, scenes, f, CFG)
+    open_raster = rasterio.open
+    encoder_threads = []
+
+    def capture_open(*args, **kwargs):
+        if kwargs.get("driver") == "COG":
+            encoder_threads.append(kwargs.get("num_threads"))
+        return open_raster(*args, **kwargs)
+
+    monkeypatch.setattr(rasterio, "open", capture_open)
+    out = build_month("36RUV", 2021, 3, scenes, f, CFG, cog_threads=cog_threads)
+    assert encoder_threads == [cog_threads]
     # B adds no pixels: its reflectance bands must never be fetched
     assert ("A", "B02") in f.calls and ("B", "SCL") in f.calls
     assert not any(p == "B" and b != "SCL" for p, b in f.calls)
@@ -204,10 +218,136 @@ def test_streaming_first_clean_scene_fetches_only_its_bands(data):
     scenes = [make_scene(src, "A", 3, 4, 3000), make_scene(src, "B", 8, 4, 5000),
               make_scene(src, "C", 9, 4, 6000)]
     f = DirFetcher(src)
-    build_month("36RUV", 2021, 3, scenes, f, CFG)
+    progress: list[BandProgress] = []
+    build_month("36RUV", 2021, 3, scenes, f, CFG, on_bands=progress.append)
     assert {b for p, b in f.calls if p == "A"} == {"SCL", "B02", "B03", "B04", "B08", "B11"}
     for p in ("B", "C"):
         assert [b for q, b in f.calls if q == p] == ["SCL"]
+    assert progress == (
+        [BandProgress(ready, 3, True) for ready in range(4)]
+        + [BandProgress(ready, 8, False) for ready in range(3, 9)]
+    )
+
+
+def test_fetch_timing_counts_overlapping_wall_time_once():
+    timing = _FetchTiming(intervals=[(0.0, 4.0), (1.0, 3.0), (4.0, 5.0), (8.0, 9.0)])
+    assert timing.active_time_and_peak() == (6.0, 2)
+
+
+def test_band_timing_separates_fetch_reads_and_pixel_assembly(data, monkeypatch, caplog):
+    src = data / "src"
+    scene = make_scene(src, "A", 3, 4, 5000)
+    elapsed = 0.0
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def delayed(fn, seconds):
+        def call(*args, **kwargs):
+            advance(seconds)
+            return fn(*args, **kwargs)
+        return call
+
+    class TimedFetcher(DirFetcher):
+        def fetch(self, pid, band, href):
+            advance(11 if band == "SCL" else 2)
+            return super().fetch(pid, band, href)
+
+    open_raster = rasterio.open
+
+    def timed_open(path, *args, **kwargs):
+        if Path(path).stem in BANDS:
+            advance(3)
+        return open_raster(path, *args, **kwargs)
+
+    monkeypatch.setattr(composite_io, "perf_counter", lambda: elapsed)
+    monkeypatch.setattr(rasterio, "open", timed_open)
+    monkeypatch.setattr(np, "clip", delayed(np.clip, 1))
+    monkeypatch.setattr(composite_io, "apply_plan", delayed(composite_io.apply_plan, 7))
+    monkeypatch.setattr(composite_io, "cleanup_raw", delayed(composite_io.cleanup_raw, 4))
+    monkeypatch.setattr(composite_io, "composite_stats", delayed(composite_io.composite_stats, 5))
+    caplog.set_level("INFO", logger="landcover.composite")
+
+    build_month("36RUV", 2021, 3, [scene], TimedFetcher(src), CFG)
+
+    summary = next(message for message in caplog.messages if " timing:" in message and "workers=" in message)
+    assert "bands_and_compose=46.00s" in summary and "fetch_wait=21.00s" in summary
+    details = next(message for message in caplog.messages if " band timing:" in message)
+    assert details.split("band timing: ", 1)[1] == (
+        "fetch_wait=10.00s read_resample=15.00s normalize=5.00s "
+        "pixel_apply=7.00s raw_cleanup=4.00s stats=5.00s other=0.00s"
+    )
+
+
+def test_parallel_fetch_is_bounded_and_preserves_scene_and_band_order(data, caplog):
+    src = data / "src"
+    scenes = [make_scene(src, pid, day, 9 if pid == "A" else 4, 5000)
+              for pid, day in zip("ABCDE", (3, 8, 9, 10, 11))]
+    _write(src / "B" / "B02.tif", np.full((2 * H20, 2 * H20), 4500, np.uint16), 10)
+    barriers = {scl: Barrier(4, timeout=10) for scl in (True, False)}
+    release_first = {scl: Event() for scl in barriers}
+    started = {scl: 0 for scl in barriers}
+    active = {scl: 0 for scl in barriers}
+    peak = {scl: 0 for scl in barriers}
+    lock = Lock()
+
+    class ParallelFetcher(DirFetcher):
+        def fetch(self, pid, band, href):
+            scl = band == "SCL"
+            with lock:
+                started[scl] += 1
+                first_wave = started[scl] <= 4
+                active[scl] += 1
+                peak[scl] = max(peak[scl], active[scl])
+            try:
+                if first_wave:
+                    barriers[scl].wait()
+                if (scl and pid == "A") or band == "B02":
+                    assert release_first[scl].wait(timeout=10)
+                return super().fetch(pid, band, href)
+            finally:
+                with lock:
+                    active[scl] -= 1
+
+    caller = get_ident()
+    progress = []
+
+    def report(bands: BandProgress) -> None:
+        assert get_ident() == caller
+        progress.append(bands)
+        if bands.ready == (1 if bands.scl_only else len(scenes) + 1):
+            release_first[bands.scl_only].set()
+
+    caplog.set_level("INFO", logger="landcover.composite")
+    fetcher = ParallelFetcher(src, sizes=dict.fromkeys(["SCL", *BANDS], 1_000_000))
+    out = build_month("36RUV", 2021, 3, scenes, fetcher, CFG, on_bands=report, download_workers=4)
+    assert peak == {True: 4, False: 4}
+    assert {pid for pid, band in fetcher.calls if band != "SCL"} == {"B"}
+    assert progress[-1] == BandProgress(10, 10, False)
+    timing_line = next(message for message in caplog.messages if "timing:" in message)
+    assert "workers=4" in timing_line and "peak_fetches=4" in timing_line
+    assert "COG_encode=" in timing_line and "COG_publish=" in timing_line
+    assert "CDSE-to-cache=n/a" not in timing_line
+    with rasterio.open(local(out)) as ds:
+        assert (ds.read(1) == 3500).all()
+        assert (ds.read(2) == 4000).all()
+        assert (ds.read(6) == 8).all()
+
+
+def test_parallel_fetch_failure_leaves_composite_unpublished(data):
+    src = data / "src"
+    scene = make_scene(src, "A", 3, 4, 5000)
+
+    class FailingFetcher(DirFetcher):
+        def fetch(self, pid, band, href):
+            if band == "B04":
+                raise OSError("test band transfer failed")
+            return super().fetch(pid, band, href)
+
+    with pytest.raises(OSError, match="test band transfer failed"):
+        build_month("36RUV", 2021, 3, [scene], FailingFetcher(src), CFG, download_workers=4)
+    assert not composite_path("36RUV", 2021, 3).exists()
 
 
 def test_swath_edge_does_not_fetch_noncontributing_bands(data):
