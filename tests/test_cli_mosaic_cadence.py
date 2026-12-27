@@ -179,7 +179,7 @@ def test_yearly_cli_end_to_end_and_missing_input(tmp_path, monkeypatch, capsys):
     from pathlib import Path
     from rasterio.crs import CRS
     from shapely.geometry import shape
-    from landcover import backends
+    from landcover import predict
     from landcover.cli import main
     from landcover.composite_io import _write_cog
     from landcover.config import load_config
@@ -195,7 +195,7 @@ def test_yearly_cli_end_to_end_and_missing_input(tmp_path, monkeypatch, capsys):
     class Backend:
         def load(self, *args, **kwargs):
             return Model()
-    monkeypatch.setattr(backends, "get_backend", lambda name: Backend())
+    monkeypatch.setattr(predict, "get_backend", lambda name: Backend())
     cfg_path = Path(__file__).resolve().parents[1] / "configs" / "v1.yaml"
     cfg = load_config(cfg_path)
     make_run("cli-yearly", {"backend": "lightgbm", "model_file": "model.txt",

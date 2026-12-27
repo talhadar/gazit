@@ -17,8 +17,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
+from multiprocessing import get_context
 from pathlib import Path
 from typing import Any, Callable
 
@@ -44,6 +46,7 @@ DAY_BAND, QUALITY_BAND = 6, 7  # 1-based bands of the buffered image
 # crop, compositing, class remapping): old entries are then orphaned, never reused.
 CLASSMAP_VERSION = 1
 PREDICT_BUFFER_PX = 16  # the model's feature halo (15 px) plus one pixel of margin
+YEARLY_BLOCK = 256  # small enough that every process gets several blocks of a city-sized area
 # A predictor takes (buffered image, month, work dir) and returns the class map it wrote (+ optional manifest).
 # A seasonal predictor also takes ``lags``: the buffered lag mosaics, in the run's lag-offset order.
 Predictor = Callable[..., Path]
@@ -120,12 +123,20 @@ def v2_predictor(model_run: "str | Path", v2_config: Path, *, refine_run: "str |
     return run
 
 
-def yearly_predictor(model_run: "Ref | str | Path", model_config: Path) -> tuple[Predictor, int]:
-    """Return a compatible v1 predictor and its required mosaic buffer."""
-    from .backends import get_backend
+def _available_cpus() -> int:
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+def yearly_predictor(model_run: "Ref | str | Path", model_config: Path, *,
+                     workers: int | None = None) -> tuple[Predictor, int]:
+    """Return a compatible v1 predictor and its required mosaic buffer.
+
+    Blocks are predicted in ``workers`` processes (default: one per available CPU)."""
     from .config import load_config
     from .features import required_halo
-    from .predict import BLOCK, COLORMAP, check_compatibility, predict_stack, read_stack
+    from .predict import _W, COLORMAP, _block_file, _init_worker, _work, check_compatibility
     from .runs import read_manifest, resolve_run
 
     cfg = load_config(model_config)
@@ -149,15 +160,34 @@ def yearly_predictor(model_run: "Ref | str | Path", model_config: Path) -> tuple
                 if src.count != 7 or (src.crs, src.transform, (src.height, src.width)) != grid:
                     raise ClassifyError(f"{path.name}: expected 7 bands on the anchor grid")
         classes = np.full(shape, cfg.classes.nodata, dtype=np.uint8)
-        with _yearly_model_dir(run_ref, manifest, out_dir) as mdir:
-            model = get_backend(manifest["backend"]).load(mdir, manifest["model_file"], n_threads=1)
-            for row in range(0, shape[0], BLOCK):
-                for col in range(0, shape[1], BLOCK):
-                    h, w = min(BLOCK, shape[0] - row), min(BLOCK, shape[1] - col)
-                    stack = read_stack(images, Window(col, row, w, h), halo, shape)
-                    cls, _ = predict_stack(stack, model, groups, halo, cfg.classes.nodata,
-                                           len(cfg.classes.names))
-                    classes[row:row + h, col:col + w] = cls
+        wins = [(col, row, min(YEARLY_BLOCK, shape[1] - col), min(YEARLY_BLOCK, shape[0] - row))
+                for row in range(0, shape[0], YEARLY_BLOCK) for col in range(0, shape[1], YEARLY_BLOCK)]
+        n = min(workers or _available_cpus(), len(wins), 61)  # 61: the Windows process pool limit
+        log.info("predicting %d x %d px: %d blocks, %d process(es)", shape[1], shape[0], len(wins), n)
+        with _yearly_model_dir(run_ref, manifest, out_dir) as mdir, \
+                tempfile.TemporaryDirectory(prefix=".yearly-blocks-", dir=out_dir) as blocks:
+            init = (str(mdir), manifest, images, groups, halo, cfg.classes.nodata, shape,
+                    len(cfg.classes.names), blocks)
+
+            def collect(done):
+                step = max(1, len(wins) // 10)
+                for i, win in enumerate(done, 1):
+                    col, row, w, h = win
+                    with np.load(_block_file(Path(blocks), win)) as z:
+                        classes[row:row + h, col:col + w] = z["cls"]
+                    if i % step == 0 or i == len(wins):
+                        log.info("predicted block %d/%d", i, len(wins))
+
+            if n > 1:  # spawn: forking after GDAL has started threads can deadlock
+                with ProcessPoolExecutor(n, mp_context=get_context("spawn"), initializer=_init_worker,
+                                         initargs=init) as pool:
+                    collect(pool.map(_work, wins))
+            else:
+                _init_worker(*init)
+                try:
+                    collect(map(_work, wins))
+                finally:
+                    _W.clear()
         out = out_dir / f"{image.stem}_class.tif"
         _write_class_cog(out, classes, profile, COLORMAP)
         out.with_name(out.name.replace("_class.tif", ".json")).write_text(json.dumps({

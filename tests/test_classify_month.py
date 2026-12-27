@@ -324,7 +324,7 @@ def test_seasonal_and_single_image_maps_of_one_month_are_stored_and_reused_separ
 
 
 def test_yearly_predicts_calendar_order_with_halo_and_metadata(tmp_path, monkeypatch):
-    from landcover import backends, predict
+    from landcover import predict
     from landcover.config import load_config
     from landcover.features import feature_names, required_halo
     from tests.conftest import make_run
@@ -341,8 +341,8 @@ def test_yearly_predicts_calendar_order_with_halo_and_metadata(tmp_path, monkeyp
     class Backend:
         def load(self, *args, **kwargs):
             return Model()
-    monkeypatch.setattr(backends, "get_backend", lambda name: Backend())
-    monkeypatch.setattr(predict, "BLOCK", 32)
+    monkeypatch.setattr(predict, "get_backend", lambda name: Backend())
+    monkeypatch.setattr(cm, "YEARLY_BLOCK", 32)
     seen = []
     original = predict.predict_stack
     def observe(stack, model, groups, halo, nodata, n_classes):
@@ -368,7 +368,7 @@ def test_yearly_predicts_calendar_order_with_halo_and_metadata(tmp_path, monkeyp
     quality_tmp = tmp_path / "job" / "aoi_202403_quality.tif.tmp"
     class_tmp.write_text("class temporary")
     quality_tmp.write_text("quality temporary")
-    predictor, buffer_px = cm.yearly_predictor(run, cfg_path)
+    predictor, buffer_px = cm.yearly_predictor(run, cfg_path, workers=1)  # the patches live in this process
     assert buffer_px == max(B, required_halo(cfg.features.groups))
     res = classify_month(aoi, TILES, 2024, 3, tmp_path / "job", "aoi", predictor,
                          composite_for=lambda t, y, m: comps[y, m], yearly_months=months,
@@ -465,6 +465,42 @@ def test_yearly_predictor_loads_provided_v1_model(tmp_path):
         classes = ds.read(1)
         assert classes[0, 0] == 255
         assert set(np.unique(classes[1:, 1:])) <= {0, 1, 2, 3}
+
+
+def test_yearly_parallel_blocks_match_a_single_process(tmp_path, monkeypatch):
+    from pathlib import Path
+    import lightgbm as lgb
+    from landcover.config import load_config
+    from landcover.features import compute_features
+    from tests.conftest import make_run
+
+    cfg_path = Path(__file__).resolve().parents[1] / "configs" / "v1.yaml"
+    cfg = load_config(cfg_path)
+    rng = np.random.default_rng(0)
+    images = []
+    for i in range(12):
+        data = rng.integers(1, 3000, (7, 40, 48)).astype(np.int16)
+        data[5], data[6] = 7, 0
+        images.append(tmp_path / f"area_2024{i + 1:02d}.tif")
+        _write_cog(images[-1], data, Affine(10, 0, 500000, 0, -10, 3500000), CRS.from_epsg(EPSG))
+    stack = np.stack([rasterio.open(p).read() for p in images])
+    names, feats = compute_features(stack, cfg.features.groups)
+    x = feats.reshape(-1, len(names))
+    y = np.digitize(x[:, 0], np.quantile(x[:, 0], [0.25, 0.5, 0.75]))
+    model = lgb.train({"objective": "multiclass", "num_class": 4, "verbose": -1}, lgb.Dataset(x, y), 5)
+    run = make_run("parallel", {"backend": "lightgbm", "model_file": "model.txt", "features": names,
+                                "classes": cfg.classes.names}, {"model.txt": model.model_to_string()})
+    monkeypatch.setattr(cm, "YEARLY_BLOCK", 16)
+    maps = []
+    for workers in (1, 2):
+        out = tmp_path / str(workers)
+        out.mkdir()
+        predictor, _ = cm.yearly_predictor(run, cfg_path, workers=workers)
+        with rasterio.open(predictor(images[0], 1, out, images=images)) as ds:
+            maps.append(ds.read(1))
+        assert not list(out.glob(".yearly-blocks-*"))
+    assert len(np.unique(maps[0])) > 1
+    np.testing.assert_array_equal(*maps)
 
 
 def test_yearly_missing_tile_month_is_explicit_and_preserves_work(tmp_path):
