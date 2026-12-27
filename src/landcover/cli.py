@@ -148,6 +148,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--urban-greenery", action="store_true",
                     help="with --model-kind yearly: also write <name>_YYYYMM_urban_class.tif, the class map with "
                          "agriculture inside the built-up envelope relabelled other unless cultivated that year")
+    sp.add_argument("--mosaic-cache", type=Path, metavar="DIR",
+                    help="with --model-kind yearly: keep the window mosaics here for the following months "
+                         "(only share it between runs of the same area and settings)")
     sp.add_argument("--verbose", "-v", action="store_true")
     return p
 
@@ -265,7 +268,7 @@ def _mosaic_months(args: argparse.Namespace, cfg: Config | None, aoi, plan: dict
                                      model_run=args.model_run, refine_run=args.refine_run,
                                      reuse=not args.no_reuse, publish=not args.no_publish, lag_months=lags,
                                      yearly_months=yearly_months, buffer_px=buffer_px,
-                                     urban_greenery=args.urban_greenery)
+                                     urban_greenery=args.urban_greenery, mosaic_cache=args.mosaic_cache)
                 print(res.quality)
                 print(res.class_map)
                 if res.urban_class_map:

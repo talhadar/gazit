@@ -21,5 +21,6 @@ S3 credentials in `.env`; Compose always points `LANDCOVER_STORAGE` to the mount
 
 For yearly v1 models, see [Yearly v1 model in the UI](running-the-pipeline.md#yearly-v1-model-in-the-ui).
 Yearly prediction runs one process per CPU available to the container (about 200 MB of RAM each) and logs
-`predicted block i/n` as it goes.
+`predicted block i/n` as it goes. A yearly job also keeps each month's area mosaic in a `.mosaics` folder next
+to its log while it runs, so consecutive months read only the composite they do not share.
 After changing the code or Docker configuration, rebuild the image with `docker compose up --build`.

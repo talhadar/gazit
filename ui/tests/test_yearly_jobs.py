@@ -66,6 +66,18 @@ def test_yearly_reuses_and_protects_shared_inputs_until_last_result(env):
     assert ("delete", 2021, 2) not in order
 
 
+def test_yearly_job_shares_a_mosaic_cache_that_never_outlives_the_run(env):
+    store, build = env
+    fake, runner = build(cached=cached_all((2021, 2)))
+    job = yearly_job(store, months=((2022, 1), (2022, 2)))
+    cache = store.log_path(job["id"]).parent / ".mosaics"
+    cache.mkdir()
+    (cache / "stale.tif").write_bytes(b"x")
+    assert runner.run_job(job["id"])["status"] == "done"
+    assert [a[a.index("--mosaic-cache") + 1] for a in fake.mosaic_args] == [str(cache)] * 2
+    assert not cache.exists()
+
+
 def test_yearly_missing_window_input_fails_without_fallback(env):
     store, build = env
     fake, runner = build(no_scenes={(TILES[0], 2021, 4)})

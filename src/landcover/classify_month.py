@@ -34,7 +34,7 @@ from . import urban_greenery as urban
 from .aoi import GridTile, target_epsg
 from .composite_core import QUALITY_NODATA
 from .imagery import PREVIEW_SUFFIX, write_preview
-from .mosaic import mosaic_month, polygon_mask, project_geometry, target_grid
+from .mosaic import MosaicResult, mosaic_month, polygon_mask, project_geometry, target_grid
 from .paths import composite_path
 from .predict import _write_cog as _write_class_cog
 from .storage import Ref
@@ -265,7 +265,7 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
                    refine_run: "str | Path | None" = None, reuse: bool = True,
                    publish: bool = True, lag_months: "list[tuple[int, int]] | None" = None,
                    yearly_months: "list[tuple[int, int]] | None" = None,
-                   urban_greenery: bool = False) -> ClassifiedMonth:
+                   urban_greenery: bool = False, mosaic_cache: Path | None = None) -> ClassifiedMonth:
     """Mosaic (buffered, unmasked), predict, then crop both outputs to the polygon.
 
     Writes the quality raster, class map, Sentinel preview and stats into ``out_dir``;
@@ -286,6 +286,10 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
     ``urban_greenery`` (yearly only) also writes ``<stem>_urban_class.tif``: the class map with urban greenery
     relabelled ``other`` (see ``landcover.urban_greenery``); the plain class map is unchanged. The rule sees the
     polygon plus ``urban_greenery.CONTEXT_PX`` of surroundings, and such months use their own store variant.
+
+    ``mosaic_cache`` (yearly only) is a folder where the window mosaics are kept, so that the next month builds
+    only the ones it does not share. It must only be shared by runs of the same area, tiles and buffer; mosaics
+    older than the current window are removed from it.
     """
     out_dir = Path(out_dir)
     stem = f"{name}_{year}{month:02d}"
@@ -325,17 +329,48 @@ def classify_month(aoi: BaseGeometry, tiles: list[GridTile], year: int, month: i
     work = Path(tempfile.mkdtemp(prefix=f"{stem}-", dir=work_root))
     try:
         return _classify_uncached(aoi, tiles, year, month, out_dir, name, predictor, composite_for,
-                                  buffer_px, lag_months, yearly_months, entry, publish, work, stem, urban_greenery)
+                                  buffer_px, lag_months, yearly_months, entry, publish, work, stem, urban_greenery,
+                                  mosaic_cache)
     finally:
         shutil.rmtree(work, ignore_errors=True)
         if not root_existed and work_root.exists() and not any(work_root.iterdir()):
             work_root.rmdir()
 
 
+def _cached_mosaic(cache: Path, filename: str, build: Callable[[Path], MosaicResult]) -> tuple[MosaicResult, bool]:
+    """The mosaic ``filename`` from ``cache``, building it if absent; also returns whether it was reused.
+
+    Files are renamed into place, the image last, so an interrupted step never leaves a partial entry."""
+    image = cache / filename
+    stats = image.with_suffix(".stats.json")
+    reused = image.exists() and stats.exists()
+    if not reused:
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            built = build(Path(tmp) / filename)
+            built.stats_path.replace(stats)
+            built.image.replace(image)
+    return MosaicResult(image, stats, json.loads(stats.read_text())), reused
+
+
 def _classify_uncached(aoi, tiles, year, month, out_dir, name, predictor, composite_for, buffer_px,
-                       lag_months, yearly_months, entry, publish, work, stem, urban_greenery=False):
-    buffered = mosaic_month(aoi, tiles, year, month, work / f"{stem}.tif", mask=False, buffer_px=buffer_px,
-                            composite_for=composite_for)
+                       lag_months, yearly_months, entry, publish, work, stem, urban_greenery=False,
+                       mosaic_cache=None):
+    reused = 0
+
+    def window_mosaic(y: int, m: int, path: Path) -> MosaicResult:
+        nonlocal reused
+
+        def build(out: Path) -> MosaicResult:
+            return mosaic_month(aoi, tiles, y, m, out, mask=False, buffer_px=buffer_px, composite_for=composite_for)
+
+        if mosaic_cache is None or yearly_months is None:
+            return build(path)
+        result, hit = _cached_mosaic(Path(mosaic_cache), f"{name}_{y}{m:02d}.tif", build)
+        reused += hit
+        return result
+
+    buffered = window_mosaic(year, month, work / f"{stem}.tif")
     lag_images = []
     for ly, lm in lag_months or []:
         lag = mosaic_month(aoi, tiles, ly, lm, work / "lags" / f"{name}_{ly}{lm:02d}.tif", mask=False,
@@ -347,9 +382,13 @@ def _classify_uncached(aoi, tiles, year, month, out_dir, name, predictor, compos
             if (y, m) == (year, month):
                 images.append(buffered.image)
             else:
-                other = mosaic_month(aoi, tiles, y, m, work / "months" / f"{name}_{y}{m:02d}.tif",
-                                     mask=False, buffer_px=buffer_px, composite_for=composite_for)
-                images.append(other.image)
+                images.append(window_mosaic(y, m, work / "months" / f"{name}_{y}{m:02d}.tif").image)
+        if mosaic_cache is not None:
+            log.info("%s: reused %d of 12 mosaics from earlier months", stem, reused)
+            oldest = "%d%02d" % min(yearly_months)
+            for old in Path(mosaic_cache).iterdir():  # jobs run months in order: these are not needed again
+                if old.is_file() and old.name.startswith(f"{name}_") and old.name[len(name) + 1:][:6] < oldest:
+                    old.unlink()
         pred = Path(predictor(buffered.image, month, work, images=images))
     else:
         pred = Path(predictor(buffered.image, month, work, lags=lag_images) if lag_images

@@ -503,6 +503,47 @@ def test_yearly_parallel_blocks_match_a_single_process(tmp_path, monkeypatch):
     np.testing.assert_array_equal(*maps)
 
 
+def test_yearly_mosaic_cache_builds_only_the_new_month(tmp_path, monkeypatch):
+    from landcover.predict import window_months
+
+    def value(y, m):
+        return (y - 2020) * 100 + m
+
+    comps = {}
+    for y, m in set(window_months(2024, 3)) | set(window_months(2024, 4)):
+        stack = np.full((7, HB, WB), value(y, m), np.int16)
+        stack[5], stack[6] = 7, 0
+        comps[y, m] = tmp_path / f"{y}{m:02d}.tif"
+        _write_cog(comps[y, m], stack, TRB, CRS.from_epsg(EPSG))
+    seen, built = [], []
+    original = cm.mosaic_month
+    monkeypatch.setattr(cm, "mosaic_month",
+                        lambda aoi, tiles, y, m, *a, **kw: built.append((y, m)) or original(aoi, tiles, y, m, *a, **kw))
+
+    def predictor(image, month, work, *, images):
+        values = []
+        for path in images:
+            with rasterio.open(path) as src:
+                values.append(int(src.read(1).max()))
+        seen.append(values)
+        with rasterio.open(image) as src:
+            out = work / f"{image.stem}_class.tif"
+            write_class(out, np.zeros((src.height, src.width), np.uint8),
+                        dict(driver="GTiff", dtype="uint8", height=src.height, width=src.width, crs=src.crs,
+                             transform=src.transform, nodata=255), COLORMAP)
+        return out
+
+    cache = tmp_path / "cache"
+    for month in (3, 4):
+        classify_month(AOI, TILES, 2024, month, tmp_path / "job", "aoi", predictor,
+                       composite_for=lambda t, y, m: comps[y, m], yearly_months=window_months(2024, month),
+                       mosaic_cache=cache)
+    assert len(built) == 13 and built[-1] == (2024, 4)
+    assert seen == [[value(y, m) for y, m in window_months(2024, month)] for month in (3, 4)]
+    assert sorted(p.name for p in cache.iterdir() if p.suffix == ".tif") == sorted(
+        f"aoi_{y}{m:02d}.tif" for y, m in window_months(2024, 4))
+
+
 def test_yearly_missing_tile_month_is_explicit_and_preserves_work(tmp_path):
     from landcover.predict import window_months
     comp = write_tile(tmp_path)

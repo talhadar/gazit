@@ -493,6 +493,11 @@ class JobRunner:
         """The seasonal model's lag offsets, or ``[]`` for a single-image job."""
         return list((job.get("model") or {}).get("lag_offsets") or [])
 
+    def _mosaic_cache(self, job_id: str) -> Path:
+        """Local folder for the window mosaics that consecutive months of a yearly job share (hidden, so the map
+        picker skips it)."""
+        return self.store.log_path(job_id).parent / ".mosaics"
+
     def mosaic_argv(self, job: dict, year: int, month: int, *, publish: bool = True,
                     lags: "list[str] | None" = None) -> list:
         folder = self.store.folder(job["id"])
@@ -504,7 +509,7 @@ class JobRunner:
         if model:
             argv += ["--classify", "--model-run", model["run"], "--model-config", model["config"]]
             if model.get("kind") == "yearly":
-                argv += ["--model-kind", "yearly"]
+                argv += ["--model-kind", "yearly", "--mosaic-cache", str(self._mosaic_cache(job["id"]))]
             if job["options"].get("refine") and model.get("refine_run"):
                 argv += ["--refine-run", model["refine_run"]]
                 if model.get("builtup_config"):
@@ -886,9 +891,12 @@ class JobRunner:
         syncing = threading.Event()
         syncer = threading.Thread(target=self._sync_log_loop, args=(job_id, syncing), name="job-log-sync", daemon=True)
         syncer.start()
+        mosaics = self._mosaic_cache(job_id)
+        shutil.rmtree(mosaics, ignore_errors=True)     # composites may have changed since an earlier run
         try:
             return self._run(job_id, job)
         finally:
+            shutil.rmtree(mosaics, ignore_errors=True)
             syncing.set()
             syncer.join()
             self.store.sync_log(job_id)       # the final upload, after the closing log line

@@ -215,8 +215,9 @@ def test_yearly_cli_end_to_end_and_missing_input(tmp_path, monkeypatch, capsys):
     argv = ["mosaic", "--config", str(cfg_path), "--area", str(area_file), "--name", "test",
             "--from", "2024-01", "--to", "2024-01", "--out-dir", str(out), "--classify",
             "--model-kind", "yearly", "--model-run", "cli-yearly", "--model-config", str(cfg_path),
-            "--no-publish"]
+            "--no-publish", "--mosaic-cache", str(tmp_path / "cache")]
     assert main(argv) == 0
+    assert len(list((tmp_path / "cache").glob("test_*.tif"))) == 12
     with rasterio.open(out / "test_202401_class.tif") as ds:
         assert 1 in ds.read(1) and set(np.unique(ds.read(1))) <= {1, 255}
     assert json.loads((out / "test_202401.stats.json").read_text())["window_months"] == [
